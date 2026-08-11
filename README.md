@@ -55,6 +55,23 @@ bun test
 
 That's it — `document`, `window`, CSSOM, `requestAnimationFrame`, and the rest of the platform are real. `describe` / `test` / `expect` / hooks all work exactly as they do under `bun:test`.
 
+`console.log` from inside the browser is forwarded to your terminal by default. Set `BTR_FORWARD_CONSOLE=0` to silence it.
+
+### Errors outside the test's call stack
+
+An error thrown from a `setTimeout` callback, an event listener, or a promise nobody awaited fails the test that is running, with that error. This covers the case a `done`-style test would otherwise hide:
+
+```ts
+test("fails with the real assertion, not a timeout", (done) => {
+  setTimeout(() => {
+    expect(value).toBe(440); // throws into the event loop — done() is never reached
+    done();
+  }, 10);
+});
+```
+
+The harness reports `AssertionError: expected 0 to be 440` immediately instead of stalling until the 5s timeout. An error that escapes while no test is running is printed to the console rather than dropped.
+
 ## More examples
 
 See [example/](./example/) for a counter test, a DOM/platform-API test, a Web Audio test, and a host-side test sitting side by side.
@@ -66,7 +83,7 @@ All knobs are read from `process.env` on the host side. Set them when invoking
 
 | Variable | Default | Description |
 |---|---|---|
-| `BTR_FORWARD_CONSOLE` | _off_ | When `1` or `true`, browser-side `console.*` output is piped to the host process so logs show up in `bun test`. Internal `__BTR__:` sentinel lines are filtered out. |
+| `BTR_FORWARD_CONSOLE` | _on_ | Browser-side `console.*` output is piped to the host process so logs show up in `bun test`. Internal `__BTR__:` sentinel lines are filtered out. Set to `0` or `false` to drop browser output instead. |
 | `BTR_POOL_SIZE` | `1` | Maximum number of `Bun.WebView` instances kept warm across files. Increasing trades memory for parallelism — the pool is reused across leases for per-file isolation via fresh navigations. |
 | `BTR_BACKEND` | `webkit` on macOS, `chrome` elsewhere | Force a specific backend (`webkit` or `chrome`). |
 | `BTR_CONSOLE_DEPTH` | `3` | Max nesting depth used when the in-browser console patch snapshots host objects (AudioContext, DOM nodes, …) for forwarded `console.*` output. |

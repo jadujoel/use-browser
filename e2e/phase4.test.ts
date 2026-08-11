@@ -102,11 +102,11 @@ describe("phase 4 — driver + reporter integration", () => {
 	);
 
 	test(
-		"BTR_FORWARD_CONSOLE=1 pipes browser console.* to host stdout, sentinel lines filtered",
+		"by default, browser console.* is piped to host stdout with sentinel lines filtered",
 		async () => {
 			const result = await runBunTestWithEnv(
 				phase4FixturePath("console-forward.fixture.ts"),
-				{ BTR_FORWARD_CONSOLE: "1" },
+				{},
 			);
 			if (result.exitCode !== 0) {
 				throw new Error(
@@ -126,11 +126,11 @@ describe("phase 4 — driver + reporter integration", () => {
 	);
 
 	test(
-		"without BTR_FORWARD_CONSOLE, browser console output is dropped",
+		"BTR_FORWARD_CONSOLE=0 drops browser console output",
 		async () => {
 			const result = await runBunTestWithEnv(
 				phase4FixturePath("console-forward.fixture.ts"),
-				{},
+				{ BTR_FORWARD_CONSOLE: "0" },
 			);
 			expect(result.exitCode).toBe(0);
 			expect(result.combined).not.toContain("BTR_FORWARD_TOP_LEVEL");

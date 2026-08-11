@@ -1,5 +1,6 @@
 import type { TestResult } from "../types";
 import { serializeError } from "./serialize-error";
+import { UncaughtErrorBus } from "./uncaught";
 
 export type DoneCallback = (err?: unknown) => void;
 export type TestFn =
@@ -155,6 +156,7 @@ export class Harness {
 	private constructor(
 		private readonly root: Suite = new Suite({ name: "" }),
 		private current: Suite = root,
+		private readonly uncaught: UncaughtErrorBus = UncaughtErrorBus.from(),
 	) {}
 
 	static create(): Harness {
@@ -260,19 +262,30 @@ export class Harness {
 		const started = performance.now();
 
 		let error: unknown;
+		// An error thrown from a timer, an event listener, or a floating promise
+		// never reaches `runStep`. Race the test against the escaped error so the
+		// test fails with that error instead of stalling until the timeout.
+		const capture = this.uncaught.capture();
 		try {
-			for (const hook of beforeEach) await runStep(hook);
-			await runWithTimeout(runStep(test.fn), timeoutMs);
-		} catch (err) {
-			error = err;
-		}
-
-		for (const hook of afterEach) {
 			try {
-				await runStep(hook);
+				for (const hook of beforeEach) await runStep(hook);
+				await runWithTimeout(
+					Promise.race([runStep(test.fn), capture.escaped]),
+					timeoutMs,
+				);
 			} catch (err) {
-				if (error === undefined) error = err;
+				error = err;
 			}
+
+			for (const hook of afterEach) {
+				try {
+					await runStep(hook);
+				} catch (err) {
+					if (error === undefined) error = err;
+				}
+			}
+		} finally {
+			capture.dispose();
 		}
 
 		const durationMs = performance.now() - started;

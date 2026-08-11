@@ -12,15 +12,15 @@ import {
 } from "./types";
 
 /**
- * When `BTR_FORWARD_CONSOLE=1` is set, browser-side `console.*` calls are
- * piped to the host process so users can `console.log` from inside a
- * `"use browser"` test and actually see the output in `bun test`. Sentinel
- * lines used by the in-browser harness to ship results back to the host are
- * filtered out so they don't pollute the report.
+ * Browser-side `console.*` calls are piped to the host process, so a
+ * `console.log` inside a `"use browser"` test shows up in `bun test` the same
+ * way a host-side one does. Sentinel lines used by the in-browser harness to
+ * ship results back to the host are filtered out so they don't pollute the
+ * report. Set `BTR_FORWARD_CONSOLE=0` to silence browser output instead.
  */
 const isConsoleForwardingEnabled = (): boolean => {
 	const raw = process.env[ENV.FORWARD_CONSOLE];
-	return raw === "1" || raw === "true";
+	return raw !== "0" && raw !== "false";
 };
 
 const forwardingConsoleHandler: ConsoleHandler = (type, ...args) => {
@@ -144,8 +144,9 @@ export const runUserFileWithDriver = async (
 				`"use browser" file did not initialise the in-browser test harness\n` +
 					`  file: ${options.userFile}\n` +
 					"  cause: window.__btrRun was never installed by the bundled module.\n" +
-					"  hint: the bundled module likely failed to evaluate. Try running " +
-					"with BTR_FORWARD_CONSOLE=1 to see browser-side console output.",
+					"  hint: the bundled module likely failed to evaluate. Browser-side " +
+					"console output is forwarded to this terminal — check it for the " +
+					"underlying error.",
 			);
 		}
 
