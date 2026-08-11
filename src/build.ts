@@ -1,9 +1,32 @@
 import { DEFAULT_CONSOLE_DEPTH, ENV } from "./constants";
 import { bunTestPlugin } from "./plugin";
+import { SourceMap } from "./source-map";
 
 export interface BuildBundleOptions {
 	/** Absolute path to the user's test file. */
 	readonly userFile: string;
+}
+
+export interface Bundle {
+	/** The bundled JS, with no `sourceMappingURL` comment. */
+	readonly code: string;
+	/**
+	 * Map from bundle positions back to the original files. Undefined when
+	 * Bun.build emitted no map, in which case stacks stay unmapped.
+	 */
+	readonly sourceMap?: SourceMap;
+}
+
+export interface BrowserPage {
+	/** Full HTML document, ready for `Bun.WebView.navigate`. */
+	readonly html: string;
+	readonly sourceMap?: SourceMap;
+	/**
+	 * 1-based line of `html` that the bundle's first line occupies. Browser
+	 * stack frames for an inline module script count from the top of the
+	 * document, so this offset converts a frame line into a bundle line.
+	 */
+	readonly bundleStartLine: number;
 }
 
 export interface BuildHtmlPageOptions extends BuildBundleOptions {
@@ -35,18 +58,22 @@ const CONTEXT_PATH = new URL("./browser/context.ts", import.meta.url).pathname;
 
 /**
  * Bundle a user test file together with the `bun:test` shim and runtime entry.
- * Returns the JS bundle text (ESM, target browser, inline sourcemap).
+ * Returns the JS bundle text (ESM, target browser) and its source map.
+ *
+ * The map is kept beside the bundle rather than inlined into it. The page is
+ * navigated to as a `data:` URL, so an inline map would roughly double the
+ * bytes the WebView has to decode on every file.
  *
  * @throws {Error} If `Bun.build` fails or produces no output.
  */
 export const buildBundle = async (
 	options: BuildBundleOptions,
-): Promise<string> => {
+): Promise<Bundle> => {
 	const result = await Bun.build({
 		entrypoints: [RUNTIME_ENTRY],
 		target: "browser",
 		format: "esm",
-		sourcemap: "inline",
+		sourcemap: "external",
 		plugins: [
 			bunTestPlugin({
 				userFile: options.userFile,
@@ -63,7 +90,11 @@ export const buildBundle = async (
 	if (out === undefined) {
 		throw new Error("Bun.build produced no outputs");
 	}
-	return await out.text();
+	const code = await out.text();
+	const mapArtifact = result.outputs.find((o) => o.kind === "sourcemap");
+	if (mapArtifact === undefined) return { code };
+	const sourceMap = SourceMap.fromJson({ json: await mapArtifact.text() });
+	return sourceMap === undefined ? { code } : { code, sourceMap };
 };
 
 /**
@@ -79,10 +110,10 @@ export const buildBundle = async (
  */
 export const buildHtmlPage = async (
 	options: BuildHtmlPageOptions,
-): Promise<string> => {
+): Promise<BrowserPage> => {
 	const bundle = await buildBundle(options);
 	const consoleDepth = resolveConsoleDepth(options.consoleDepth);
-	return [
+	const prefix = [
 		"<!doctype html>",
 		'<html><head><meta charset="utf-8"><title>bun-browser-test phase 2</title></head>',
 		"<body>",
@@ -109,7 +140,11 @@ export const buildHtmlPage = async (
 		"});",
 		"</script>",
 		'<script type="module">',
-		bundle,
-		"</script></body></html>",
 	].join("\n");
+
+	const html = [prefix, bundle.code, "</script></body></html>"].join("\n");
+	const bundleStartLine = prefix.split("\n").length + 1;
+	return bundle.sourceMap === undefined
+		? { html, bundleStartLine }
+		: { html, bundleStartLine, sourceMap: bundle.sourceMap };
 };

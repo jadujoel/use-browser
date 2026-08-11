@@ -72,6 +72,19 @@ test("fails with the real assertion, not a timeout", (done) => {
 
 The harness reports `AssertionError: expected 0 to be 440` immediately instead of stalling until the 5s timeout. An error that escapes while no test is running is printed to the console rather than dropped.
 
+### Failures point at your source line
+
+Browser stacks name positions inside the bundle. Every failure is mapped back through the bundle's source map, so `bun test` draws its code frame on the line you wrote:
+
+```
+ 9 | 	expect(heading.textContent).toBe("BTR_EXPECTED_TEXT");
+                  ^
+AssertionError: expected "hello" to be "BTR_EXPECTED_TEXT"
+      at <anonymous> (/repo/example/dom.test.ts:9:16)
+```
+
+When the assertion lives in a helper module, the mapped frames are added to the message and the code frame points at the call site in your test file.
+
 ## More examples
 
 See [example/](./example/) for a counter test, a DOM/platform-API test, a Web Audio test, and a host-side test sitting side by side.

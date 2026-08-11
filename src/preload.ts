@@ -26,7 +26,10 @@ Bun.plugin({
 			if (!hasUseBrowserDirective(src)) {
 				return { contents: src, loader };
 			}
-			return { contents: wrapAsHostTest(path), loader: "ts" };
+			return {
+				contents: wrapAsHostTest({ userFile: path, source: src }),
+				loader: "ts",
+			};
 		});
 	},
 });

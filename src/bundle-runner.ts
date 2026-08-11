@@ -30,7 +30,7 @@ export interface RunResult {
  * @throws {Error} If the build fails or the WebView cannot navigate.
  */
 export const runUserFile = async (options: RunOptions): Promise<RunResult> => {
-	const html = await buildHtmlPage({ userFile: options.userFile });
+	const page = await buildHtmlPage({ userFile: options.userFile });
 	const consoleLines: ConsoleLine[] = [];
 	const sentinelResults: TestResult[] = [];
 
@@ -55,7 +55,7 @@ export const runUserFile = async (options: RunOptions): Promise<RunResult> => {
 		},
 	});
 
-	const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+	const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(page.html)}`;
 	await view.navigate(dataUrl);
 
 	const results = (await view.evaluate("window.__btrRun()")) as TestResult[];

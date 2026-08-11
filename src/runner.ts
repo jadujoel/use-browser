@@ -5,11 +5,42 @@ import {
 	getSharedDriver,
 	type WebViewDriver,
 } from "./driver";
+import type { SourceMap } from "./source-map";
+import { remapSerializedError } from "./stack-map";
 import {
 	SENTINEL_PREFIX,
+	type SerializedError,
 	type TestResult,
 	type TestResultWithMeta,
 } from "./types";
+
+/**
+ * Frames inside the in-browser harness (the `expect` implementation, the
+ * runner loop) sit above and below the user's own frame. Hiding them leaves
+ * the user's line at the top, which is the line `bun test` draws its code
+ * frame from.
+ */
+const HARNESS_PREFIXES: readonly string[] = [
+	new URL("./browser/", import.meta.url).pathname,
+];
+
+interface StackMapping {
+	readonly sourceMap: SourceMap;
+	readonly bundleStartLine: number;
+}
+
+const mapError = (
+	error: SerializedError,
+	mapping: StackMapping | undefined,
+): SerializedError => {
+	if (mapping === undefined) return error;
+	return remapSerializedError({
+		error,
+		map: mapping.sourceMap,
+		bundleStartLine: mapping.bundleStartLine,
+		hidePrefixes: HARNESS_PREFIXES,
+	});
+};
 
 /**
  * Browser-side `console.*` calls are piped to the host process, so a
@@ -85,7 +116,11 @@ const probeLoadError = async (lease: {
 	}
 };
 
-const errorFromBrowserLoad = (userFile: string, e: BrowserLoadError): Error => {
+const errorFromBrowserLoad = (
+	userFile: string,
+	e: BrowserLoadError,
+	mapping: StackMapping | undefined,
+): Error => {
 	const label = e.name !== undefined && e.name !== "Error" ? `${e.name}: ` : "";
 	const err = new Error(
 		`"use browser" file failed during module evaluation\n` +
@@ -96,7 +131,13 @@ const errorFromBrowserLoad = (userFile: string, e: BrowserLoadError): Error => {
 			"or a thrown setup expression). Move the failing code inside a test() block " +
 			"or fix the underlying error.",
 	);
-	if (e.stack !== undefined) err.stack = e.stack;
+	if (e.stack !== undefined) {
+		const mapped = mapError(
+			{ name: e.name ?? "Error", message: e.message, stack: e.stack },
+			mapping,
+		);
+		err.stack = mapped.stack ?? e.stack;
+	}
 	return err;
 };
 
@@ -116,7 +157,11 @@ const errorFromBrowserLoad = (userFile: string, e: BrowserLoadError): Error => {
 export const runUserFileWithDriver = async (
 	options: RunUserFileOptions,
 ): Promise<RunResult> => {
-	const html = await buildHtmlPage({ userFile: options.userFile });
+	const page = await buildHtmlPage({ userFile: options.userFile });
+	const mapping: StackMapping | undefined =
+		page.sourceMap === undefined
+			? undefined
+			: { sourceMap: page.sourceMap, bundleStartLine: page.bundleStartLine };
 	const driver = options.driver ?? getSharedDriver();
 	const lease = await driver.acquire();
 
@@ -124,7 +169,7 @@ export const runUserFileWithDriver = async (
 		if (isConsoleForwardingEnabled()) {
 			lease.setConsoleHandler(forwardingConsoleHandler);
 		}
-		const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+		const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(page.html)}`;
 		await lease.view.navigate(dataUrl);
 
 		// __btrRun is installed synchronously at the top of the runtime entry,
@@ -138,7 +183,7 @@ export const runUserFileWithDriver = async (
 		if (!hasRunner) {
 			const loadError = await probeLoadError(lease);
 			if (loadError !== undefined) {
-				throw errorFromBrowserLoad(options.userFile, loadError);
+				throw errorFromBrowserLoad(options.userFile, loadError, mapping);
 			}
 			throw new Error(
 				`"use browser" file did not initialise the in-browser test harness\n` +
@@ -161,7 +206,7 @@ export const runUserFileWithDriver = async (
 			// window.__btrLoadError — it preserves the original name/stack.
 			const loadError = await probeLoadError(lease);
 			if (loadError !== undefined) {
-				throw errorFromBrowserLoad(options.userFile, loadError);
+				throw errorFromBrowserLoad(options.userFile, loadError, mapping);
 			}
 			throw runErr;
 		}
@@ -185,8 +230,13 @@ export const runUserFileWithDriver = async (
 		}
 
 		const augmented: TestResultWithMeta[] = results.map((r) => {
-			if (r.ok || screenshotPath === undefined) return r;
-			return { ...r, screenshotPath };
+			if (r.ok) return r;
+			const error =
+				r.error === undefined ? undefined : mapError(r.error, mapping);
+			const mapped = error === undefined ? r : { ...r, error };
+			return screenshotPath === undefined
+				? mapped
+				: { ...mapped, screenshotPath };
 		});
 
 		if (screenshotPath !== undefined) {

@@ -8,8 +8,10 @@
  */
 
 export {
+	type BrowserPage,
 	type BuildBundleOptions,
 	type BuildHtmlPageOptions,
+	type Bundle,
 	buildBundle,
 	buildHtmlPage,
 } from "./src/build";
@@ -30,12 +32,36 @@ export {
 	resetSharedDriverForTesting,
 	WebViewDriver,
 } from "./src/driver";
+export {
+	type RegisterBrowserTestsOptions,
+	type RunOutcome,
+	registerBrowserTests,
+	type ThrowTable,
+} from "./src/register";
 export { resultToError } from "./src/replay";
 export {
 	type RunResult,
 	type RunUserFileOptions,
 	runUserFileWithDriver,
 } from "./src/runner";
+export {
+	type GeneratedPosition,
+	type OriginalPosition,
+	type RawSourceMap,
+	SourceMap,
+	type SourceMapFromJsonOptions,
+	type SourceMapFromOptions,
+} from "./src/source-map";
+export {
+	formatStackFrames,
+	parseFrame,
+	parseStackFrames,
+	type RemapSerializedErrorOptions,
+	type RemapStackOptions,
+	remapSerializedError,
+	remapStack,
+	type StackFrame,
+} from "./src/stack-map";
 export type {
 	SerializedError,
 	TestResult,
