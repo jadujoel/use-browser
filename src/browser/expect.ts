@@ -37,6 +37,7 @@ interface CoreMatchers {
 	toBeGreaterThanOrEqual(n: number | bigint): void;
 	toBeLessThan(n: number | bigint): void;
 	toBeLessThanOrEqual(n: number | bigint): void;
+	toBeCloseTo(expected: number, numDigits?: number): void;
 	toMatch(pattern: RegExp | string): void;
 }
 
@@ -44,39 +45,47 @@ export interface Matchers extends CoreMatchers {
 	readonly not: CoreMatchers;
 }
 
-const fail = (
-	matcherName: string,
-	actual: unknown,
-	expected: unknown,
-	message: string,
-): never => {
-	throw new AssertionError(message, matcherName, actual, expected);
-};
+/** Jest/Bun default for `toBeCloseTo`: compare two decimal digits. */
+const DEFAULT_CLOSE_TO_DIGITS = 2 as const;
 
-const check = (
-	passed: boolean,
+const matchersFor = (
+	actual: unknown,
 	negated: boolean,
-	matcherName: string,
-	actual: unknown,
-	expected: unknown,
-	describePass: () => string,
-): void => {
-	const ok = negated ? !passed : passed;
-	if (ok) return;
-	fail(matcherName, actual, expected, describePass());
-};
-
-const matchersFor = (actual: unknown, negated: boolean): Matchers => {
+	label?: string,
+): Matchers => {
 	const not = negated ? "not " : "";
 	const fmt = safeStringify;
+
+	const fail = (
+		matcherName: string,
+		actualValue: unknown,
+		expected: unknown,
+		message: string,
+	): never => {
+		throw new AssertionError(
+			label === undefined ? message : `${label}: ${message}`,
+			matcherName,
+			actualValue,
+			expected,
+		);
+	};
+
+	const check = (
+		passed: boolean,
+		matcherName: string,
+		expected: unknown,
+		describePass: () => string,
+	): void => {
+		const ok = negated ? !passed : passed;
+		if (ok) return;
+		fail(matcherName, actual, expected, describePass());
+	};
 
 	const base: CoreMatchers = {
 		toBe: (expected) => {
 			check(
 				Object.is(actual, expected),
-				negated,
 				"toBe",
-				actual,
 				expected,
 				() => `expected ${fmt(actual)} ${not}to be ${fmt(expected)}`,
 			);
@@ -84,9 +93,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toEqual: (expected) => {
 			check(
 				deepEqual(actual, expected),
-				negated,
 				"toEqual",
-				actual,
 				expected,
 				() => `expected ${fmt(actual)} ${not}to equal ${fmt(expected)}`,
 			);
@@ -94,9 +101,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeUndefined: () => {
 			check(
 				actual === undefined,
-				negated,
 				"toBeUndefined",
-				actual,
 				undefined,
 				() => `expected ${fmt(actual)} ${not}to be undefined`,
 			);
@@ -104,9 +109,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeDefined: () => {
 			check(
 				actual !== undefined,
-				negated,
 				"toBeDefined",
-				actual,
 				"<defined>",
 				() => `expected ${fmt(actual)} ${not}to be defined`,
 			);
@@ -114,9 +117,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeNull: () => {
 			check(
 				actual === null,
-				negated,
 				"toBeNull",
-				actual,
 				null,
 				() => `expected ${fmt(actual)} ${not}to be null`,
 			);
@@ -124,9 +125,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeNaN: () => {
 			check(
 				typeof actual === "number" && Number.isNaN(actual),
-				negated,
 				"toBeNaN",
-				actual,
 				NaN,
 				() => `expected ${fmt(actual)} ${not}to be NaN`,
 			);
@@ -134,9 +133,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeTruthy: () => {
 			check(
 				Boolean(actual),
-				negated,
 				"toBeTruthy",
-				actual,
 				"<truthy>",
 				() => `expected ${fmt(actual)} ${not}to be truthy`,
 			);
@@ -144,9 +141,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeFalsy: () => {
 			check(
 				!actual,
-				negated,
 				"toBeFalsy",
-				actual,
 				"<falsy>",
 				() => `expected ${fmt(actual)} ${not}to be falsy`,
 			);
@@ -157,9 +152,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 				actual instanceof (ctor as new (...args: unknown[]) => unknown);
 			check(
 				passed,
-				negated,
 				"toBeInstanceOf",
-				actual,
 				(ctor as { name?: string }).name ?? "<ctor>",
 				() =>
 					`expected ${fmt(actual)} ${not}to be instance of ${(ctor as { name?: string }).name ?? "<ctor>"}`,
@@ -185,22 +178,20 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 			}
 			check(
 				passed,
-				negated,
 				"toContain",
-				actual,
 				item,
 				() => `expected ${fmt(actual)} ${not}to contain ${fmt(item)}`,
 			);
 		},
 		toHaveLength: (n) => {
 			const len = (actual as { length?: unknown } | null | undefined)?.length;
-			check(
-				len === n,
-				negated,
+			const ok = negated ? len !== n : len === n;
+			if (ok) return;
+			fail(
 				"toHaveLength",
 				len,
 				n,
-				() => `expected length ${fmt(len)} ${not}to be ${fmt(n)}`,
+				`expected length ${fmt(len)} ${not}to be ${fmt(n)}`,
 			);
 		},
 		toThrow: (matcher) => {
@@ -272,9 +263,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeGreaterThan: (n) => {
 			check(
 				(actual as number | bigint) > n,
-				negated,
 				"toBeGreaterThan",
-				actual,
 				n,
 				() => `expected ${fmt(actual)} ${not}to be greater than ${fmt(n)}`,
 			);
@@ -282,9 +271,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeGreaterThanOrEqual: (n) => {
 			check(
 				(actual as number | bigint) >= n,
-				negated,
 				"toBeGreaterThanOrEqual",
-				actual,
 				n,
 				() => `expected ${fmt(actual)} ${not}to be >= ${fmt(n)}`,
 			);
@@ -292,9 +279,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeLessThan: (n) => {
 			check(
 				(actual as number | bigint) < n,
-				negated,
 				"toBeLessThan",
-				actual,
 				n,
 				() => `expected ${fmt(actual)} ${not}to be less than ${fmt(n)}`,
 			);
@@ -302,11 +287,39 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 		toBeLessThanOrEqual: (n) => {
 			check(
 				(actual as number | bigint) <= n,
-				negated,
 				"toBeLessThanOrEqual",
-				actual,
 				n,
 				() => `expected ${fmt(actual)} ${not}to be <= ${fmt(n)}`,
+			);
+		},
+		toBeCloseTo: (expected, numDigits = DEFAULT_CLOSE_TO_DIGITS) => {
+			if (typeof actual !== "number") {
+				fail(
+					"toBeCloseTo",
+					actual,
+					expected,
+					`expected a number, got ${fmt(actual)}`,
+				);
+			}
+			const received = actual as number;
+			// Jest semantics: `numDigits` is a number of decimal digits, not a
+			// tolerance. The pair matches when the difference is below half a unit
+			// in the last compared place. Infinities only match themselves.
+			const tolerance = 10 ** -numDigits / 2;
+			const difference = Math.abs(received - expected);
+			const passed =
+				received === Number.POSITIVE_INFINITY ||
+				received === Number.NEGATIVE_INFINITY ||
+				expected === Number.POSITIVE_INFINITY ||
+				expected === Number.NEGATIVE_INFINITY
+					? received === expected
+					: difference < tolerance;
+			check(
+				passed,
+				"toBeCloseTo",
+				expected,
+				() =>
+					`expected ${fmt(actual)} ${not}to be close to ${fmt(expected)} (precision: ${numDigits} digits, difference: ${fmt(difference)})`,
 			);
 		},
 		toMatch: (pattern) => {
@@ -315,9 +328,7 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 				pattern instanceof RegExp ? pattern.test(str) : str.includes(pattern);
 			check(
 				passed,
-				negated,
 				"toMatch",
-				actual,
 				pattern,
 				() =>
 					`expected ${fmt(actual)} ${not}to match ${pattern instanceof RegExp ? pattern.toString() : fmt(pattern)}`,
@@ -328,9 +339,14 @@ const matchersFor = (actual: unknown, negated: boolean): Matchers => {
 	return {
 		...base,
 		get not(): CoreMatchers {
-			return matchersFor(actual, !negated);
+			return matchersFor(actual, !negated, label);
 		},
 	};
 };
 
-export const expect = (actual: unknown): Matchers => matchersFor(actual, false);
+/**
+ * `expect` for browser tests. The optional second argument is the custom
+ * failure label that `bun:test` supports, and it prefixes the failure message.
+ */
+export const expect = (actual: unknown, label?: string): Matchers =>
+	matchersFor(actual, false, label);
