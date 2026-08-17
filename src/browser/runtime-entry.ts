@@ -2,6 +2,7 @@ import { DEFAULT_CONSOLE_DEPTH } from "../constants";
 import type { TestResult } from "../types";
 import { SENTINEL_PREFIX } from "../types";
 import { harness } from "./harness";
+import { collectSnapshots } from "./snapshots";
 
 interface BrowserLoadErrorPayload {
 	readonly message: string;
@@ -13,6 +14,8 @@ interface BtrWindow {
 	__btrRun?: () => Promise<TestResult[]>;
 	__btrLoadError?: BrowserLoadErrorPayload;
 	__btrConsoleDepth?: number;
+	/** Snapshots this run compared or created, for the host to persist. */
+	__btrRecordedSnapshots?: Record<string, string>;
 }
 
 const btrWindow = window as unknown as BtrWindow;
@@ -231,6 +234,7 @@ const run = async (): Promise<TestResult[]> => {
 		throw err;
 	}
 	const results = await harness.run();
+	btrWindow.__btrRecordedSnapshots = collectSnapshots();
 	for (const r of results) {
 		console.log(`${SENTINEL_PREFIX}${JSON.stringify(r)}`);
 	}

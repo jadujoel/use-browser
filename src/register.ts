@@ -86,6 +86,16 @@ export const registerBrowserTests = (
 			return;
 		}
 		for (const result of options.outcome.value.results) {
+			// A browser-side skip or todo must stay a skip or todo in the host
+			// report, otherwise `bun test` counts it as a pass.
+			if (result.status === "skip") {
+				test.skip(result.name, () => undefined);
+				continue;
+			}
+			if (result.status === "todo") {
+				test.todo(result.name, () => undefined);
+				continue;
+			}
 			test(result.name, () => {
 				if (result.ok) return;
 				rethrowAtUserLine(resultToError(result), result.error, options);

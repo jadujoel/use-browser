@@ -70,14 +70,14 @@ describe("phase 5 — mock primitives (host-side unit checks)", () => {
 	});
 
 	test("mockImplementation swaps behavior on the fly", () => {
-		const fn = mock<[number], number>((x) => x);
+		const fn = mock<(x: number) => number>((x) => x);
 		expect(fn(1)).toBe(1);
 		fn.mockImplementation((x) => x * 10);
 		expect(fn(2)).toBe(20);
 	});
 
 	test("mockReset clears history and resets implementation", () => {
-		const fn = mock<[], number>(() => 7);
+		const fn = mock<() => number>(() => 7);
 		expect(fn()).toBe(7);
 		fn.mockReset();
 		expect(fn.mock.calls.length).toBe(0);
@@ -85,7 +85,7 @@ describe("phase 5 — mock primitives (host-side unit checks)", () => {
 	});
 
 	test("mockResolvedValue returns a Promise that resolves to the value", async () => {
-		const fn = mock<[], Promise<number>>();
+		const fn = mock<() => Promise<number>>();
 		fn.mockResolvedValue(99);
 		await expect(fn()).resolves.toBe(99);
 	});

@@ -1,4 +1,4 @@
-import { buildHtmlPage } from "./build";
+import { buildHtmlPage, type SnapshotInjection } from "./build";
 import type { TestResult } from "./types";
 import { SENTINEL_PREFIX } from "./types";
 
@@ -9,12 +9,16 @@ export interface ConsoleLine {
 
 export interface RunOptions {
 	readonly userFile: string;
+	/** Snapshots to inject, mirroring what the host runner reads from disk. */
+	readonly snapshots?: SnapshotInjection;
 }
 
 export interface RunResult {
 	readonly results: readonly TestResult[];
 	readonly sentinelResults: readonly TestResult[];
 	readonly consoleLines: readonly ConsoleLine[];
+	/** Snapshots the page compared or created during the run. */
+	readonly recordedSnapshots: Record<string, string>;
 }
 
 /**
@@ -30,7 +34,11 @@ export interface RunResult {
  * @throws {Error} If the build fails or the WebView cannot navigate.
  */
 export const runUserFile = async (options: RunOptions): Promise<RunResult> => {
-	const page = await buildHtmlPage({ userFile: options.userFile });
+	const page = await buildHtmlPage(
+		options.snapshots === undefined
+			? { userFile: options.userFile }
+			: { userFile: options.userFile, snapshots: options.snapshots },
+	);
 	const consoleLines: ConsoleLine[] = [];
 	const sentinelResults: TestResult[] = [];
 
@@ -59,5 +67,8 @@ export const runUserFile = async (options: RunOptions): Promise<RunResult> => {
 	await view.navigate(dataUrl);
 
 	const results = (await view.evaluate("window.__btrRun()")) as TestResult[];
-	return { results, sentinelResults, consoleLines };
+	const recordedSnapshots = ((await view.evaluate(
+		"window.__btrRecordedSnapshots ?? {}",
+	)) ?? {}) as Record<string, string>;
+	return { results, sentinelResults, consoleLines, recordedSnapshots };
 };

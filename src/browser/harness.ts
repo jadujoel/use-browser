@@ -1,4 +1,7 @@
-import type { TestResult } from "../types";
+import type { TestResult, TestStatus } from "../types";
+import { setCurrentTestName } from "./current-test";
+import { resetAssertionState, verifyAssertionState } from "./expect/context";
+import { nativeTimers } from "./fake-timers";
 import { serializeError } from "./serialize-error";
 import { UncaughtErrorBus } from "./uncaught";
 
@@ -10,6 +13,9 @@ export type HookFn =
 	| (() => void | Promise<void>)
 	| ((done: DoneCallback) => void | Promise<void>);
 
+/** How a declaration was marked at registration time. */
+export type RunMode = "run" | "skip" | "todo" | "failing";
+
 /**
  * Run a test or hook function, supporting both Promise-style and `done`-callback
  * style. We pick the style based on the function's declared arity (matching
@@ -18,7 +24,10 @@ export type HookFn =
  * If a done-style fn also returns a Promise, the Promise is observed only for
  * rejections (we still wait for `done()`).
  */
-const runStep = (fn: TestFn | HookFn): Promise<void> =>
+const runStep = (
+	fn: TestFn | HookFn,
+	args: readonly unknown[] = [],
+): Promise<void> =>
 	new Promise<void>((resolve, reject) => {
 		let settled = false;
 		const finish = (err?: unknown): void => {
@@ -33,10 +42,13 @@ const runStep = (fn: TestFn | HookFn): Promise<void> =>
 			}
 		};
 
-		if (fn.length >= 1) {
+		const callable = fn as (...a: unknown[]) => unknown;
+		// `done` is only passed when the function declares more parameters than
+		// the table row supplies, which is how `test.each` rows and `done` coexist.
+		if (callable.length > args.length) {
 			let result: unknown;
 			try {
-				result = (fn as (done: DoneCallback) => unknown)(finish);
+				result = callable(...args, finish);
 			} catch (err) {
 				finish(err);
 				return;
@@ -49,7 +61,7 @@ const runStep = (fn: TestFn | HookFn): Promise<void> =>
 		}
 
 		try {
-			const result = (fn as () => unknown)();
+			const result = callable(...args);
 			if (result instanceof Promise) {
 				(result as Promise<unknown>).then(() => finish(), finish);
 			} else {
@@ -63,11 +75,15 @@ const runStep = (fn: TestFn | HookFn): Promise<void> =>
 interface SuiteOptions {
 	readonly name: string;
 	readonly parent?: Suite;
+	readonly mode?: RunMode;
+	readonly only?: boolean;
 }
 
 class Suite {
 	readonly name: string;
 	readonly parent: Suite | undefined;
+	readonly mode: RunMode;
+	readonly only: boolean;
 	readonly beforeAllHooks: HookFn[] = [];
 	readonly afterAllHooks: HookFn[] = [];
 	readonly beforeEachHooks: HookFn[] = [];
@@ -77,14 +93,24 @@ class Suite {
 	constructor(options: SuiteOptions) {
 		this.name = options.name;
 		this.parent = options.parent;
+		this.mode = options.mode ?? "run";
+		this.only = options.only ?? false;
 	}
 }
 
-interface TestOptions {
+export interface AddTestOptions {
+	readonly timeoutMs?: number;
+	readonly mode?: RunMode;
+	readonly only?: boolean;
+	readonly retry?: number;
+	readonly repeats?: number;
+	readonly args?: readonly unknown[];
+}
+
+interface TestOptions extends AddTestOptions {
 	readonly name: string;
 	readonly fn: TestFn;
 	readonly parent: Suite;
-	readonly timeoutMs?: number;
 }
 
 class Test {
@@ -92,12 +118,22 @@ class Test {
 	readonly fn: TestFn;
 	readonly parent: Suite;
 	readonly timeoutMs: number | undefined;
+	readonly mode: RunMode;
+	readonly only: boolean;
+	readonly retry: number;
+	readonly repeats: number;
+	readonly args: readonly unknown[];
 
 	constructor(options: TestOptions) {
 		this.name = options.name;
 		this.fn = options.fn;
 		this.parent = options.parent;
 		this.timeoutMs = options.timeoutMs;
+		this.mode = options.mode ?? "run";
+		this.only = options.only ?? false;
+		this.retry = options.retry ?? 0;
+		this.repeats = options.repeats ?? 0;
+		this.args = options.args ?? [];
 	}
 }
 
@@ -115,13 +151,22 @@ const fullName = (test: Test): string => {
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 
+let defaultTimeoutMs = DEFAULT_TIMEOUT_MS;
+
+/** `setDefaultTimeout(ms)` from the `bun:test` shim. */
+export const setDefaultTimeout = (milliseconds: number): void => {
+	defaultTimeoutMs = milliseconds;
+};
+
 const runWithTimeout = async (
 	work: Promise<void>,
 	timeoutMs: number,
 ): Promise<void> => {
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timer: number | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(
+		// Native timer: a test that installs fake timers must not be able to
+		// stall its own timeout.
+		timer = nativeTimers.setTimeout(
 			() => reject(new Error(`timeout after ${timeoutMs}ms`)),
 			timeoutMs,
 		);
@@ -129,7 +174,7 @@ const runWithTimeout = async (
 	try {
 		await Promise.race([work, timeout]);
 	} finally {
-		if (timer !== undefined) clearTimeout(timer);
+		nativeTimers.clearTimeout(timer);
 	}
 };
 
@@ -152,6 +197,20 @@ const collectHooks = (
 	return hooks;
 };
 
+/** Teardown callbacks registered by `onTestFinished` inside the running test. */
+let finishedCallbacks: HookFn[] = [];
+
+export const addTestFinishedCallback = (fn: HookFn): void => {
+	finishedCallbacks.push(fn);
+};
+
+const skipResult = (test: Test, status: TestStatus): TestResult => ({
+	name: fullName(test),
+	ok: true,
+	status,
+	durationMs: 0,
+});
+
 export class Harness {
 	private constructor(
 		private readonly root: Suite = new Suite({ name: "" }),
@@ -163,25 +222,31 @@ export class Harness {
 		return new Harness();
 	}
 
-	startSuite(name: string, fn: () => void): void {
-		const suite = new Suite({ name, parent: this.current });
+	startSuite(
+		name: string,
+		fn: () => void,
+		options: { readonly mode?: RunMode; readonly only?: boolean } = {},
+	): void {
+		const suite = new Suite({
+			name,
+			parent: this.current,
+			mode: options.mode ?? "run",
+			only: options.only ?? false,
+		});
 		this.current.children.push(suite);
 		const prev = this.current;
 		this.current = suite;
 		try {
+			// A `describe.todo` body still registers, but nothing inside it runs.
 			fn();
 		} finally {
 			this.current = prev;
 		}
 	}
 
-	addTest(name: string, fn: TestFn, timeoutMs?: number): void {
+	addTest(name: string, fn: TestFn, options: AddTestOptions = {}): void {
 		this.current.children.push(
-			new Test(
-				timeoutMs === undefined
-					? { name, fn, parent: this.current }
-					: { name, fn, parent: this.current, timeoutMs },
-			),
+			new Test({ ...options, name, fn, parent: this.current }),
 		);
 	}
 
@@ -200,15 +265,51 @@ export class Harness {
 
 	async run(): Promise<TestResult[]> {
 		const results: TestResult[] = [];
-		await this.runSuite(this.root, [], results);
+		const focused = this.hasOnly(this.root, false);
+		await this.runSuite(this.root, [], results, {
+			inherited: "run",
+			focused,
+			insideOnly: false,
+		});
 		return results;
+	}
+
+	/** True when any declaration in the tree is marked `.only`. */
+	private hasOnly(suite: Suite, insideOnly: boolean): boolean {
+		for (const child of suite.children) {
+			const marked = insideOnly || child.only;
+			if (child.only) return true;
+			if (!isTest(child) && this.hasOnly(child, marked)) return true;
+		}
+		return false;
 	}
 
 	private async runSuite(
 		suite: Suite,
 		ancestors: readonly Suite[],
 		results: TestResult[],
+		context: {
+			readonly inherited: RunMode;
+			readonly focused: boolean;
+			readonly insideOnly: boolean;
+		},
 	): Promise<void> {
+		const suiteMode = suite.mode === "run" ? context.inherited : suite.mode;
+		const insideOnly = context.insideOnly || suite.only;
+		const suiteSkipped =
+			suiteMode === "skip" ||
+			suiteMode === "todo" ||
+			(context.focused && !insideOnly && !this.containsOnly(suite));
+
+		if (suiteSkipped) {
+			this.reportSkipped(
+				suite,
+				suiteMode === "todo" ? "todo" : "skip",
+				results,
+			);
+			return;
+		}
+
 		let beforeAllError: unknown;
 		for (const hook of suite.beforeAllHooks) {
 			try {
@@ -221,24 +322,36 @@ export class Harness {
 
 		for (const child of suite.children) {
 			if (isTest(child)) {
+				const mode = child.mode === "run" ? suiteMode : child.mode;
+				if (mode === "skip" || mode === "todo") {
+					results.push(skipResult(child, mode));
+					continue;
+				}
+				if (context.focused && !insideOnly && !child.only) {
+					results.push(skipResult(child, "skip"));
+					continue;
+				}
 				if (beforeAllError !== undefined) {
 					results.push({
 						name: fullName(child),
 						ok: false,
+						status: "fail",
 						durationMs: 0,
 						error: serializeError(beforeAllError),
 					});
 					continue;
 				}
-				const result = await this.runTest(child, ancestors, suite);
-				results.push(result);
+				results.push(await this.runTest(child, ancestors, suite, mode));
 			} else {
 				if (beforeAllError !== undefined) {
-					// fail every descendant test of this child suite with the beforeAll error
 					this.failAllDescendants(child, beforeAllError, results);
 					continue;
 				}
-				await this.runSuite(child, [...ancestors, suite], results);
+				await this.runSuite(child, [...ancestors, suite], results, {
+					inherited: suiteMode,
+					focused: context.focused,
+					insideOnly,
+				});
 			}
 		}
 
@@ -251,30 +364,113 @@ export class Harness {
 		}
 	}
 
+	/** True when the subtree holds a `.only` declaration. */
+	private containsOnly(suite: Suite): boolean {
+		for (const child of suite.children) {
+			if (child.only) return true;
+			if (!isTest(child) && this.containsOnly(child)) return true;
+		}
+		return false;
+	}
+
+	private reportSkipped(
+		suite: Suite,
+		status: TestStatus,
+		results: TestResult[],
+	): void {
+		for (const child of suite.children) {
+			if (isTest(child)) {
+				results.push(skipResult(child, status));
+			} else {
+				this.reportSkipped(child, status, results);
+			}
+		}
+	}
+
 	private async runTest(
 		test: Test,
 		ancestors: readonly Suite[],
 		suite: Suite,
+		mode: RunMode,
 	): Promise<TestResult> {
+		const attempts = Math.max(1, test.retry + 1);
+		const started = performance.now();
+		let error: unknown;
+
+		for (let attempt = 0; attempt < attempts; attempt++) {
+			error = await this.runAttempt(test, ancestors, suite);
+			if (error === undefined) break;
+		}
+
+		const durationMs = performance.now() - started;
+		const name = fullName(test);
+
+		if (mode === "failing") {
+			if (error === undefined) {
+				return {
+					name,
+					ok: false,
+					status: "fail",
+					durationMs,
+					error: serializeError(
+						new Error("test marked as failing but it passed"),
+					),
+				};
+			}
+			return { name, ok: true, status: "pass", durationMs };
+		}
+
+		if (error === undefined) {
+			return { name, ok: true, status: "pass", durationMs };
+		}
+		return {
+			name,
+			ok: false,
+			status: "fail",
+			durationMs,
+			error: serializeError(error),
+		};
+	}
+
+	/** Runs the hooks and the body once. Returns the failure, if any. */
+	private async runAttempt(
+		test: Test,
+		ancestors: readonly Suite[],
+		suite: Suite,
+	): Promise<unknown> {
 		const beforeEach = collectHooks(suite, ancestors, "beforeEach");
 		const afterEach = collectHooks(suite, ancestors, "afterEach");
-		const timeoutMs = test.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-		const started = performance.now();
+		const timeoutMs = test.timeoutMs ?? defaultTimeoutMs;
+		const runs = Math.max(1, test.repeats);
 
 		let error: unknown;
 		// An error thrown from a timer, an event listener, or a floating promise
 		// never reaches `runStep`. Race the test against the escaped error so the
 		// test fails with that error instead of stalling until the timeout.
 		const capture = this.uncaught.capture();
+		finishedCallbacks = [];
+		resetAssertionState();
+		setCurrentTestName(fullName(test));
 		try {
 			try {
 				for (const hook of beforeEach) await runStep(hook);
-				await runWithTimeout(
-					Promise.race([runStep(test.fn), capture.escaped]),
-					timeoutMs,
-				);
+				for (let i = 0; i < runs; i++) {
+					await runWithTimeout(
+						Promise.race([runStep(test.fn, test.args), capture.escaped]),
+						timeoutMs,
+					);
+				}
+				verifyAssertionState();
 			} catch (err) {
 				error = err;
+			}
+
+			for (const hook of [...finishedCallbacks].reverse()) {
+				try {
+					await runStep(hook);
+				} catch (err) {
+					if (error === undefined) error = err;
+				}
 			}
 
 			for (const hook of afterEach) {
@@ -286,18 +482,10 @@ export class Harness {
 			}
 		} finally {
 			capture.dispose();
+			finishedCallbacks = [];
+			setCurrentTestName(undefined);
 		}
-
-		const durationMs = performance.now() - started;
-		if (error === undefined) {
-			return { name: fullName(test), ok: true, durationMs };
-		}
-		return {
-			name: fullName(test),
-			ok: false,
-			durationMs,
-			error: serializeError(error),
-		};
+		return error;
 	}
 
 	private failAllDescendants(
@@ -310,6 +498,7 @@ export class Harness {
 				results.push({
 					name: fullName(child),
 					ok: false,
+					status: "fail",
 					durationMs: 0,
 					error: serializeError(err),
 				});

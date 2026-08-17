@@ -5,6 +5,11 @@ import {
 	getSharedDriver,
 	type WebViewDriver,
 } from "./driver";
+import {
+	isSnapshotUpdateRun,
+	readSnapshots,
+	writeSnapshots,
+} from "./snapshot-file";
 import type { SourceMap } from "./source-map";
 import { remapSerializedError } from "./stack-map";
 import {
@@ -116,6 +121,32 @@ const probeLoadError = async (lease: {
 	}
 };
 
+const isSnapshotRecord = (v: unknown): v is Record<string, string> =>
+	typeof v === "object" &&
+	v !== null &&
+	Object.values(v as Record<string, unknown>).every(
+		(entry) => typeof entry === "string",
+	);
+
+/**
+ * Copies the snapshots the page recorded back into `__snapshots__/*.snap`.
+ * Best-effort: a snapshot that cannot be written must not mask a test result.
+ */
+const persistSnapshots = async (
+	lease: { view: Bun.WebView },
+	userFile: string,
+): Promise<void> => {
+	try {
+		const raw = await lease.view.evaluate(
+			"window.__btrRecordedSnapshots ?? null",
+		);
+		if (!isSnapshotRecord(raw)) return;
+		await writeSnapshots(userFile, raw);
+	} catch {
+		// Snapshot persistence is best-effort.
+	}
+};
+
 const errorFromBrowserLoad = (
 	userFile: string,
 	e: BrowserLoadError,
@@ -157,7 +188,11 @@ const errorFromBrowserLoad = (
 export const runUserFileWithDriver = async (
 	options: RunUserFileOptions,
 ): Promise<RunResult> => {
-	const page = await buildHtmlPage({ userFile: options.userFile });
+	const update = isSnapshotUpdateRun();
+	const page = await buildHtmlPage({
+		userFile: options.userFile,
+		snapshots: { saved: await readSnapshots(options.userFile), update },
+	});
 	const mapping: StackMapping | undefined =
 		page.sourceMap === undefined
 			? undefined
@@ -210,6 +245,8 @@ export const runUserFileWithDriver = async (
 			}
 			throw runErr;
 		}
+
+		await persistSnapshots(lease, options.userFile);
 
 		const failureCount = results.reduce((n, r) => (r.ok ? n : n + 1), 0);
 		let screenshotPath: string | undefined;

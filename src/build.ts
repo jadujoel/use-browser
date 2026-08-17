@@ -29,7 +29,19 @@ export interface BrowserPage {
 	readonly bundleStartLine: number;
 }
 
+export interface SnapshotInjection {
+	/** Saved snapshots for this file, keyed the Jest way. */
+	readonly saved: Record<string, string>;
+	/** True when the run should overwrite every snapshot it compares. */
+	readonly update: boolean;
+}
+
 export interface BuildHtmlPageOptions extends BuildBundleOptions {
+	/**
+	 * Snapshots read from `__snapshots__/<file>.snap` by the host. The page
+	 * cannot touch the filesystem, so the values travel in with the document.
+	 */
+	readonly snapshots?: SnapshotInjection;
 	/**
 	 * Maximum nesting depth used when the in-browser console patch snapshots
 	 * host objects (AudioContext, DOM nodes, etc.) for forwarding to the host.
@@ -119,6 +131,8 @@ export const buildHtmlPage = async (
 		"<body>",
 		"<script>",
 		`window.__btrConsoleDepth = ${JSON.stringify(consoleDepth)};`,
+		`window.__btrSnapshots = ${JSON.stringify(options.snapshots?.saved ?? {})};`,
+		`window.__btrSnapshotUpdate = ${JSON.stringify(options.snapshots?.update ?? false)};`,
 		"window.__btrLoadError = undefined;",
 		"window.addEventListener('error', function (e) {",
 		"  if (window.__btrLoadError !== undefined) return;",

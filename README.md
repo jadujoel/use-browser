@@ -89,6 +89,42 @@ When the assertion lives in a helper module, the mapped frames are added to the 
 
 See [example/](./example/) for a counter test, a DOM/platform-API test, a Web Audio test, and a host-side test sitting side by side.
 
+## `bun:test` API support
+
+Inside a `"use browser"` file, `bun:test` resolves to a shim that runs in the
+page. The shim implements the whole `bun:test` surface: all 84 matchers, the
+asymmetric matchers, `.resolves` / `.rejects`, mocks and spies, fake timers,
+every `test` / `describe` modifier, and file-backed snapshots.
+
+A compile-time guard in [`src/browser/parity.ts`](./src/browser/parity.ts)
+compares the shim against Bun's own type declarations, so a missing matcher
+breaks `bun run typecheck` instead of your test run. A matcher name the shim
+does not know throws an error that names it.
+
+| Area | Support |
+|---|---|
+| Matchers, negation, `expect(value, "label")` | full |
+| `expect.any` / `anything` / `arrayContaining` / `objectContaining` / `stringContaining` / `stringMatching` / `closeTo`, and `expect.not.*` | full |
+| `.resolves` / `.rejects` | full |
+| `expect.assertions` / `hasAssertions` / `unreachable` / `extend` / `addSnapshotSerializer` | full |
+| `mock()`, `jest.fn()`, `vi.fn()`, `spyOn()`, `mock.restore()`, `mock.clearAllMocks()` | full |
+| Mock matchers (`toHaveBeenCalledWith`, `toHaveReturnedTimes`, …) | full |
+| Fake timers (`useFakeTimers`, `advanceTimersByTime`, `runAllTimers`, `setSystemTime`, …) | full |
+| `test` / `describe` modifiers: `.skip`, `.only`, `.todo`, `.failing`, `.each`, `.if`, `.skipIf`, `.todoIf` | full |
+| `TestOptions` (`timeout`, `retry`, `repeats`), `setDefaultTimeout`, `onTestFinished` | full |
+| `toMatchSnapshot`, `toThrowErrorMatchingSnapshot` | full — the host reads and writes `__snapshots__/<file>.snap` |
+| `toMatchInlineSnapshot`, `toThrowErrorMatchingInlineSnapshot` | **not supported** — writing one back means editing your source file from inside the page |
+| `mock.module()` | **not supported** — the page bundle is built before it runs, so exports cannot be swapped. Inject the dependency, or `spyOn()` the imported object |
+| `expect.resolvesTo.*` / `expect.rejectsTo.*` | **not supported** — matching a promise needs an async comparison inside a synchronous equality walk |
+| `test.concurrent` / `test.serial` | accepted, but the page runs one test at a time |
+| `expectTypeOf` | runtime no-op — type assertions are checked by `tsc` |
+
+Each unsupported member throws a message that names the limitation, rather
+than failing as `undefined is not a function`.
+
+Snapshots update with `bun test --update-snapshots`, or with
+`BTR_UPDATE_SNAPSHOTS=1`.
+
 ## Environment variables
 
 All knobs are read from `process.env` on the host side. Set them when invoking
@@ -100,6 +136,7 @@ All knobs are read from `process.env` on the host side. Set them when invoking
 | `BTR_POOL_SIZE` | `1` | Maximum number of `Bun.WebView` instances kept warm across files. Increasing trades memory for parallelism — the pool is reused across leases for per-file isolation via fresh navigations. |
 | `BTR_BACKEND` | `webkit` on macOS, `chrome` elsewhere | Force a specific backend (`webkit` or `chrome`). |
 | `BTR_CONSOLE_DEPTH` | `3` | Max nesting depth used when the in-browser console patch snapshots host objects (AudioContext, DOM nodes, …) for forwarded `console.*` output. |
+| `BTR_UPDATE_SNAPSHOTS` | _off_ | Set to `1` to rewrite every snapshot the run compares. Equivalent to passing `--update-snapshots` to `bun test`. |
 
 ## Programmatic API
 
