@@ -1,3 +1,8 @@
+# Auto-loads the run-mode plugin so any script can opt into WebView execution
+# by adding `"use browser";` at the top and running `bun <file>`. Files without
+# the directive pass through and run on the host as usual.
+preload = ["./src/run-preload.ts"]
+
 [test]
 # Auto-loads the "use browser" directive plugin so any test file can opt into
 # WebView execution by adding `"use browser";` at the top. Files without the

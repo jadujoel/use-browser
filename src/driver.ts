@@ -170,6 +170,16 @@ export const getSharedDriver = (): WebViewDriver => {
 };
 
 /**
+ * Closes the process-wide driver and drops it, so every pooled WebView is torn
+ * down. `bun test` exits on its own, but a `bun <file>` script run has to give
+ * its views back before the process can exit.
+ */
+export const closeSharedDriver = (): void => {
+	sharedDriver?.close();
+	sharedDriver = undefined;
+};
+
+/**
  * Test-only helper — drops the singleton so the next `getSharedDriver()` call
  * builds a fresh one. Does *not* close the previous driver; callers that care
  * should hold the reference and call `.close()` themselves.

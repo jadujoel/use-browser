@@ -20,7 +20,8 @@
 		// File Layout
 		"rootDir": ".",
 		"paths": {
-			"use-browser/context": ["./src/browser/context.ts"]
+			"use-browser/context": ["./src/browser/context.ts"],
+			"use-browser/script": ["./src/browser/script-api.ts"]
 		},
 		"skipLibCheck": true,
 

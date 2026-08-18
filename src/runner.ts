@@ -1,79 +1,22 @@
 import { buildHtmlPage } from "./build";
-import { ENV } from "./constants";
 import {
-	type ConsoleHandler,
-	getSharedDriver,
-	type WebViewDriver,
-} from "./driver";
+	forwardingConsoleHandler,
+	isConsoleForwardingEnabled,
+} from "./console-forward";
+import { getSharedDriver, type WebViewDriver } from "./driver";
+import { type BrowserLoadError, probeLoadError } from "./load-error";
+import { captureScreenshot } from "./screenshot";
 import {
 	isSnapshotUpdateRun,
 	readSnapshots,
 	writeSnapshots,
 } from "./snapshot-file";
-import type { SourceMap } from "./source-map";
-import { remapSerializedError } from "./stack-map";
 import {
-	SENTINEL_PREFIX,
-	type SerializedError,
-	type TestResult,
-	type TestResultWithMeta,
-} from "./types";
-
-/**
- * Frames inside the in-browser harness (the `expect` implementation, the
- * runner loop) sit above and below the user's own frame. Hiding them leaves
- * the user's line at the top, which is the line `bun test` draws its code
- * frame from.
- */
-const HARNESS_PREFIXES: readonly string[] = [
-	new URL("./browser/", import.meta.url).pathname,
-];
-
-interface StackMapping {
-	readonly sourceMap: SourceMap;
-	readonly bundleStartLine: number;
-}
-
-const mapError = (
-	error: SerializedError,
-	mapping: StackMapping | undefined,
-): SerializedError => {
-	if (mapping === undefined) return error;
-	return remapSerializedError({
-		error,
-		map: mapping.sourceMap,
-		bundleStartLine: mapping.bundleStartLine,
-		hidePrefixes: HARNESS_PREFIXES,
-	});
-};
-
-/**
- * Browser-side `console.*` calls are piped to the host process, so a
- * `console.log` inside a `"use browser"` test shows up in `bun test` the same
- * way a host-side one does. Sentinel lines used by the in-browser harness to
- * ship results back to the host are filtered out so they don't pollute the
- * report. Set `BTR_FORWARD_CONSOLE=0` to silence browser output instead.
- */
-const isConsoleForwardingEnabled = (): boolean => {
-	const raw = process.env[ENV.FORWARD_CONSOLE];
-	return raw !== "0" && raw !== "false";
-};
-
-const forwardingConsoleHandler: ConsoleHandler = (type, ...args) => {
-	const [first] = args;
-	if (typeof first === "string" && first.startsWith(SENTINEL_PREFIX)) return;
-	const target = (
-		console as unknown as Record<
-			string,
-			((...a: unknown[]) => void) | undefined
-		>
-	)[type];
-	if (typeof target === "function") {
-		target(...args);
-		return;
-	}
-	console.log(...args);
-};
+	mapSerializedError,
+	type StackMapping,
+	stackMappingOf,
+} from "./stack-mapping";
+import type { TestResult, TestResultWithMeta } from "./types";
 
 export interface RunUserFileOptions {
 	readonly userFile: string;
@@ -92,34 +35,6 @@ export interface RunResult {
 	readonly results: readonly TestResultWithMeta[];
 	readonly screenshotPath?: string;
 }
-
-const slugify = (input: string): string => {
-	const base = input.split("/").pop() ?? input;
-	const noExt = base.replace(/\.[tj]sx?$/, "");
-	return noExt.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "") || "test";
-};
-
-interface BrowserLoadError {
-	readonly message: string;
-	readonly stack?: string;
-	readonly name?: string;
-}
-
-const isBrowserLoadError = (v: unknown): v is BrowserLoadError =>
-	typeof v === "object" &&
-	v !== null &&
-	typeof (v as { message?: unknown }).message === "string";
-
-const probeLoadError = async (lease: {
-	view: Bun.WebView;
-}): Promise<BrowserLoadError | undefined> => {
-	try {
-		const raw = await lease.view.evaluate("window.__btrLoadError ?? null");
-		return isBrowserLoadError(raw) ? raw : undefined;
-	} catch {
-		return undefined;
-	}
-};
 
 const isSnapshotRecord = (v: unknown): v is Record<string, string> =>
 	typeof v === "object" &&
@@ -163,7 +78,7 @@ const errorFromBrowserLoad = (
 			"or fix the underlying error.",
 	);
 	if (e.stack !== undefined) {
-		const mapped = mapError(
+		const mapped = mapSerializedError(
 			{ name: e.name ?? "Error", message: e.message, stack: e.stack },
 			mapping,
 		);
@@ -193,10 +108,7 @@ export const runUserFileWithDriver = async (
 		userFile: options.userFile,
 		snapshots: { saved: await readSnapshots(options.userFile), update },
 	});
-	const mapping: StackMapping | undefined =
-		page.sourceMap === undefined
-			? undefined
-			: { sourceMap: page.sourceMap, bundleStartLine: page.bundleStartLine };
+	const mapping = stackMappingOf(page);
 	const driver = options.driver ?? getSharedDriver();
 	const lease = await driver.acquire();
 
@@ -216,7 +128,7 @@ export const runUserFileWithDriver = async (
 			"typeof window.__btrRun === 'function'",
 		)) as boolean;
 		if (!hasRunner) {
-			const loadError = await probeLoadError(lease);
+			const loadError = await probeLoadError(lease.view);
 			if (loadError !== undefined) {
 				throw errorFromBrowserLoad(options.userFile, loadError, mapping);
 			}
@@ -239,7 +151,7 @@ export const runUserFileWithDriver = async (
 			// __btrRun() rejects when the user file threw at module-eval time.
 			// Prefer the structured payload the runtime entry stashed on
 			// window.__btrLoadError — it preserves the original name/stack.
-			const loadError = await probeLoadError(lease);
+			const loadError = await probeLoadError(lease.view);
 			if (loadError !== undefined) {
 				throw errorFromBrowserLoad(options.userFile, loadError, mapping);
 			}
@@ -249,27 +161,23 @@ export const runUserFileWithDriver = async (
 		await persistSnapshots(lease, options.userFile);
 
 		const failureCount = results.reduce((n, r) => (r.ok ? n : n + 1), 0);
-		let screenshotPath: string | undefined;
-		if (failureCount > 0) {
-			const dir = options.screenshotsDir ?? "./test-results";
-			const candidate = `${dir}/${slugify(options.userFile)}.png`;
-			try {
-				const buf = await lease.view.screenshot({
-					encoding: "buffer",
-					format: "png",
-				});
-				await Bun.write(candidate, buf);
-				screenshotPath = candidate;
-			} catch {
-				// Screenshot is best-effort — failing here must not mask the
-				// actual test failure.
-			}
-		}
+		const screenshotPath =
+			failureCount === 0
+				? undefined
+				: await captureScreenshot({
+						view: lease.view,
+						userFile: options.userFile,
+						...(options.screenshotsDir === undefined
+							? {}
+							: { dir: options.screenshotsDir }),
+					});
 
 		const augmented: TestResultWithMeta[] = results.map((r) => {
 			if (r.ok) return r;
 			const error =
-				r.error === undefined ? undefined : mapError(r.error, mapping);
+				r.error === undefined
+					? undefined
+					: mapSerializedError(r.error, mapping);
 			const mapped = error === undefined ? r : { ...r, error };
 			return screenshotPath === undefined
 				? mapped

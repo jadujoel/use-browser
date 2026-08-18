@@ -12,6 +12,7 @@ export const USE_BROWSER_DIRECTIVE = "use browser" as const;
 export const MODULE_BUN_TEST = "bun:test" as const;
 export const MODULE_USER_FILE = "btr:user-file" as const;
 export const MODULE_USE_BROWSER_CONTEXT = "use-browser/context" as const;
+export const MODULE_USE_BROWSER_SCRIPT = "use-browser/script" as const;
 
 /** Environment variables consumed by the host driver/runner. */
 export const ENV = {
@@ -20,6 +21,7 @@ export const ENV = {
 	BACKEND: "BTR_BACKEND",
 	CONSOLE_DEPTH: "BTR_CONSOLE_DEPTH",
 	UPDATE_SNAPSHOTS: "BTR_UPDATE_SNAPSHOTS",
+	RUN_TIMEOUT_MS: "BTR_RUN_TIMEOUT_MS",
 } as const;
 
 /**

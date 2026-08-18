@@ -1,0 +1,211 @@
+import type { ScriptOutcome } from "./browser/script-entry";
+import { buildHtmlPage } from "./build";
+import {
+	forwardingConsoleHandler,
+	isConsoleForwardingEnabled,
+} from "./console-forward";
+import { ENV } from "./constants";
+import { getSharedDriver, type WebViewDriver } from "./driver";
+import { probeLoadError } from "./load-error";
+import { captureScreenshot } from "./screenshot";
+import { mapSerializedError, stackMappingOf } from "./stack-mapping";
+import type { SerializedError } from "./types";
+
+export interface RunScriptOptions {
+	/** Absolute path of the `"use browser"` script. */
+	readonly userFile: string;
+	/**
+	 * Where to write a screenshot when the script fails. Defaults to
+	 * `./test-results` under the current working directory.
+	 */
+	readonly screenshotsDir?: string;
+	/** Override the shared driver — primarily for tests that want isolation. */
+	readonly driver?: WebViewDriver;
+	/**
+	 * Give up after this many milliseconds. Defaults to the value of
+	 * `BTR_RUN_TIMEOUT_MS`, and to no timeout when that is unset — a script
+	 * that calls `keepAlive()` is allowed to run for as long as it wants.
+	 */
+	readonly timeoutMs?: number;
+}
+
+export interface ScriptRunResult {
+	/** What the script asked the host process to exit with. */
+	readonly exitCode: number;
+}
+
+/** A script that failed, with its stack already mapped back to source. */
+export class ScriptRunError extends Error {
+	private constructor(
+		message: string,
+		readonly serialized: SerializedError,
+		readonly screenshotPath: string | undefined,
+	) {
+		super(message);
+		this.name = serialized.name;
+		if (serialized.stack !== undefined) this.stack = serialized.stack;
+	}
+
+	static from(options: {
+		readonly error: SerializedError;
+		readonly screenshotPath?: string;
+	}): ScriptRunError {
+		return new ScriptRunError(
+			options.error.message,
+			options.error,
+			options.screenshotPath,
+		);
+	}
+}
+
+const parseTimeout = (raw: string | undefined): number | undefined => {
+	if (raw === undefined) return undefined;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n <= 0) return undefined;
+	return Math.floor(n);
+};
+
+const resolveTimeout = (override: number | undefined): number | undefined => {
+	if (override !== undefined && override > 0) return Math.floor(override);
+	return parseTimeout(process.env[ENV.RUN_TIMEOUT_MS]);
+};
+
+const isScriptOutcome = (v: unknown): v is ScriptOutcome =>
+	typeof v === "object" &&
+	v !== null &&
+	typeof (v as { ok?: unknown }).ok === "boolean";
+
+/**
+ * A timeout cannot cancel the `evaluate()` it raced — the WebView keeps running
+ * the script until the driver closes it. So the message says what the caller
+ * has to do about it.
+ */
+const timeoutError = (userFile: string, ms: number): Error =>
+	new Error(
+		`"use browser" script did not finish within ${ms}ms\n` +
+			`  file: ${userFile}\n` +
+			"  hint: a script that calls keepAlive() must call exit() to end the " +
+			`run. Raise or remove the limit with ${ENV.RUN_TIMEOUT_MS}.`,
+	);
+
+const withTimeout = async <T>(
+	work: Promise<T>,
+	userFile: string,
+	ms: number | undefined,
+): Promise<T> => {
+	if (ms === undefined) return await work;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expiry = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(timeoutError(userFile, ms)), ms);
+	});
+	// A rejected race leaves `work` pending forever. Swallow its eventual
+	// settlement so it cannot surface as an unhandled rejection later.
+	work.catch(() => undefined);
+	try {
+		return await Promise.race([work, expiry]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+};
+
+/**
+ * Bundle a `"use browser"` script, lease a WebView, evaluate the script inside
+ * it, and return the exit code the script asked for.
+ *
+ * Unlike the test path this reports one outcome for the whole file: a script
+ * has no tests to attribute failures to. Browser-side `console.*` output is
+ * forwarded to the host while the script runs, and a failure also writes a
+ * screenshot of the final page state.
+ *
+ * @throws {ScriptRunError} if the script threw, rejected, or let an error
+ *   escape into the event loop after module evaluation.
+ * @throws {Error} if the bundle build fails, the WebView cannot navigate, the
+ *   page never installed its entry point, or the run timed out.
+ */
+export const runScriptWithDriver = async (
+	options: RunScriptOptions,
+): Promise<ScriptRunResult> => {
+	const page = await buildHtmlPage({
+		userFile: options.userFile,
+		mode: "script",
+	});
+	const mapping = stackMappingOf(page);
+	const driver = options.driver ?? getSharedDriver();
+	const lease = await driver.acquire();
+	let abandoned = false;
+
+	try {
+		if (isConsoleForwardingEnabled()) {
+			lease.setConsoleHandler(forwardingConsoleHandler);
+		}
+		const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(page.html)}`;
+		await lease.view.navigate(dataUrl);
+
+		// __ubRunScript is installed synchronously at the top of the script entry,
+		// so it is there whenever the bundled module evaluated at all. If it is
+		// missing, the bundle itself failed — report that instead of letting
+		// evaluate() throw "is not a function".
+		const hasEntry = (await lease.view.evaluate(
+			"typeof window.__ubRunScript === 'function'",
+		)) as boolean;
+		if (!hasEntry) {
+			const loadError = await probeLoadError(lease.view);
+			const cause =
+				loadError === undefined
+					? "window.__ubRunScript was never installed by the bundled module."
+					: `${loadError.name ?? "Error"}: ${loadError.message}`;
+			throw new Error(
+				`"use browser" script did not initialise\n` +
+					`  file: ${options.userFile}\n` +
+					`  cause: ${cause}\n` +
+					"  hint: the bundled module failed to evaluate. Browser-side " +
+					"console output is forwarded to this terminal — check it for the " +
+					"underlying error.",
+			);
+		}
+
+		const timeoutMs = resolveTimeout(options.timeoutMs);
+		let raw: unknown;
+		try {
+			raw = await withTimeout(
+				lease.view.evaluate("window.__ubRunScript()"),
+				options.userFile,
+				timeoutMs,
+			);
+		} catch (err) {
+			// The evaluate() is still in flight, so this view can neither be
+			// talked to nor handed to the next lease. Leave it out of the pool
+			// and let the caller close the driver to tear it down.
+			abandoned = true;
+			throw err;
+		}
+		if (!isScriptOutcome(raw)) {
+			throw new Error(
+				`"use browser" script returned an unexpected outcome shape\n` +
+					`  file: ${options.userFile}`,
+			);
+		}
+		if (raw.ok) return { exitCode: raw.exitCode };
+
+		const screenshotPath = await captureScreenshot({
+			view: lease.view,
+			userFile: options.userFile,
+			...(options.screenshotsDir === undefined
+				? {}
+				: { dir: options.screenshotsDir }),
+		});
+		throw ScriptRunError.from({
+			error: mapSerializedError(raw.error, mapping),
+			...(screenshotPath === undefined ? {} : { screenshotPath }),
+		});
+	} finally {
+		if (!abandoned) {
+			try {
+				await lease.view.navigate("about:blank");
+			} catch {
+				// View may be in a bad state — release anyway so the slot frees up.
+			}
+			lease.release();
+		}
+	}
+};

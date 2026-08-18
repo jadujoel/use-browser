@@ -12,6 +12,7 @@ export {
 	type BuildBundleOptions,
 	type BuildHtmlPageOptions,
 	type Bundle,
+	type BundleMode,
 	buildBundle,
 	buildHtmlPage,
 } from "./src/build";
@@ -20,6 +21,7 @@ export {
 	ENV,
 	MODULE_BUN_TEST,
 	MODULE_USE_BROWSER_CONTEXT,
+	MODULE_USE_BROWSER_SCRIPT,
 	MODULE_USER_FILE,
 	USE_BROWSER_DIRECTIVE,
 } from "./src/constants";
@@ -27,6 +29,7 @@ export { hasUseBrowserDirective } from "./src/detect-directive";
 export {
 	type Backend,
 	type ConsoleHandler,
+	closeSharedDriver,
 	getSharedDriver,
 	type Lease,
 	resetSharedDriverForTesting,
@@ -39,6 +42,16 @@ export {
 	type ThrowTable,
 } from "./src/register";
 export { resultToError } from "./src/replay";
+export {
+	type RunScriptAsMainOptions,
+	runScriptAsMain,
+} from "./src/run-main";
+export {
+	type RunScriptOptions,
+	runScriptWithDriver,
+	ScriptRunError,
+	type ScriptRunResult,
+} from "./src/run-script";
 export {
 	type RunResult,
 	type RunUserFileOptions,
@@ -71,3 +84,7 @@ export {
 	type UseBrowserOptions,
 	useBrowser,
 } from "./src/use-browser";
+export {
+	type WrapAsBrowserScriptOptions,
+	wrapAsBrowserScript,
+} from "./src/wrap-script";

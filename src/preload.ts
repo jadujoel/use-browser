@@ -1,17 +1,11 @@
 import { hasUseBrowserDirective } from "./detect-directive";
+import { loaderForPath } from "./loader-for-path";
 import { wrapAsHostTest } from "./wrap-source";
 
 // Restrict to filenames that look like test files. Production users will only
 // hit `.test.` / `.spec.`; `.fixture.` is included so this package's own e2e
 // fixtures work without a separate codepath.
 const TEST_FILE_FILTER = /\.(test|spec|fixture)\.(tsx?|jsx?)$/;
-
-const loaderForPath = (path: string): "ts" | "tsx" | "js" | "jsx" => {
-	if (path.endsWith(".tsx")) return "tsx";
-	if (path.endsWith(".jsx")) return "jsx";
-	if (path.endsWith(".js")) return "js";
-	return "ts";
-};
 
 Bun.plugin({
 	name: "btr-use-browser",

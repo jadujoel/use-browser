@@ -1,6 +1,6 @@
 # use-browser
 
-Run `bun:test` files inside a real headless browser by adding a single directive to the top of the file.
+Run `bun:test` files inside a real headless browser by adding a single directive to the top of the file. The same directive runs a plain script in the browser with `bun <file>` — see [Run mode](#run-mode--bun-file).
 
 ## Quick start
 
@@ -89,6 +89,103 @@ When the assertion lives in a helper module, the mapped frames are added to the 
 
 See [example/](./example/) for a counter test, a DOM/platform-API test, a Web Audio test, and a host-side test sitting side by side.
 
+## Run mode — `bun <file>`
+
+The directive is not only for tests. A plain script that starts with `"use browser"` runs in the browser too, with `bun <file>`.
+
+### 1. Add the run preload to `bunfig.toml`
+
+```toml
+preload = ["use-browser/run"]
+
+[test]
+preload = ["use-browser/preload"]
+```
+
+The two entries never collide. `bun test` loads only the `[test]` preload, and `bun <file>` loads only the top-level one.
+
+### 2. Write a script
+
+```ts
+// render.ts
+"use browser";
+
+import { greeting } from "./greeting";
+
+const el = document.createElement("h1");
+el.textContent = greeting("browser");
+document.body.append(el);
+
+console.log("rendered:", document.querySelector("h1")?.textContent);
+```
+
+```sh
+bun render.ts
+```
+
+Your file never runs on the host. It is bundled with everything it imports, the bundle is loaded into a `Bun.WebView`, and the run ends when module evaluation settles — top-level `await` included. `console.log` is forwarded to your terminal, and the exit code is `0`.
+
+A throw exits `1` and prints a stack mapped back to your own source:
+
+```
+before the throw
+Error: script blew up
+    at boom (/abs/path/throws.ts:4:12)
+    at /abs/path/throws.ts:8:1
+  screenshot: ./test-results/throws.png
+```
+
+### 3. Keep a long-lived script alive
+
+A script that installs a timer, an event listener, or an audio graph keeps working after module evaluation settles. Such a script says so, and says when it is done:
+
+```ts
+"use browser";
+
+import { exit, keepAlive } from "use-browser/script";
+
+keepAlive();
+
+const ctx = new AudioContext();
+const osc = ctx.createOscillator();
+osc.connect(ctx.destination);
+osc.start();
+
+setTimeout(() => {
+  osc.stop();
+  console.log("played for 1s at", ctx.sampleRate, "Hz");
+  exit();
+}, 1_000);
+```
+
+| Export | Description |
+|---|---|
+| `keepAlive()` | Keeps the run open after module evaluation settles. Call it during module evaluation. |
+| `exit(code?)` | Ends the run. `code` becomes the exit code of the `bun <file>` process and defaults to `0`. |
+
+Both are page-side only. Calling either from a `bun test` browser test throws an error that names the limitation.
+
+An error that escapes into the event loop — a throw inside a listener, a rejected floating promise — ends the run and exits `1`, so a broken long-lived script never hangs. `BTR_RUN_TIMEOUT_MS` puts an upper bound on a run that would otherwise never end.
+
+### Without the directive
+
+`--useBrowser` runs the entry file in the browser without touching its source:
+
+```sh
+bun index.ts --useBrowser
+```
+
+### Run mode and test mode
+
+| | `bun test` | `bun <file>` |
+|---|---|---|
+| Preload | `[test] preload = ["use-browser/preload"]` | `preload = ["use-browser/run"]` |
+| Files rewritten | `*.test.*` / `*.spec.*` carrying the directive | any file carrying the directive, except under `node_modules` |
+| `bun:test` in the page | `describe` / `test` / `expect` shim | not used — a script has no tests |
+| Reported as | one host-side test per browser test | one exit code |
+| Ends when | the last test finishes | module evaluation settles, or `exit()` is called |
+| Snapshots | `__snapshots__/<file>.snap` | not used |
+
 ## `bun:test` API support
 
 Inside a `"use browser"` file, `bun:test` resolves to a shim that runs in the
@@ -128,7 +225,7 @@ Snapshots update with `bun test --update-snapshots`, or with
 ## Environment variables
 
 All knobs are read from `process.env` on the host side. Set them when invoking
-`bun test`:
+`bun test` or `bun <file>`:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -137,6 +234,7 @@ All knobs are read from `process.env` on the host side. Set them when invoking
 | `BTR_BACKEND` | `webkit` on macOS, `chrome` elsewhere | Force a specific backend (`webkit` or `chrome`). |
 | `BTR_CONSOLE_DEPTH` | `3` | Max nesting depth used when the in-browser console patch snapshots host objects (AudioContext, DOM nodes, …) for forwarded `console.*` output. |
 | `BTR_UPDATE_SNAPSHOTS` | _off_ | Set to `1` to rewrite every snapshot the run compares. Equivalent to passing `--update-snapshots` to `bun test`. |
+| `BTR_RUN_TIMEOUT_MS` | _off_ | Run mode only. Fail a `bun <file>` run that has not finished after this many milliseconds. Unset means a script that calls `keepAlive()` may run for as long as it wants. |
 
 ## Programmatic API
 
@@ -218,3 +316,25 @@ const { results } = await runUserFileWithDriver({
 });
 driver.close();
 ```
+
+### Driving a script run directly
+
+The run preload calls this for you. Use it when your own tooling owns the process:
+
+```ts
+import { runScriptWithDriver, ScriptRunError } from "use-browser";
+
+try {
+  const { exitCode } = await runScriptWithDriver({
+    userFile: "/abs/path/to/render.ts",
+    timeoutMs: 30_000,
+  });
+  console.log("script asked for exit code", exitCode);
+} catch (err) {
+  if (err instanceof ScriptRunError) {
+    console.error(err.serialized.stack, err.screenshotPath);
+  }
+}
+```
+
+`runScriptAsMain({ userFile })` wraps the same call with the reporting, the exit code, and the pool teardown that `bun <file>` needs.

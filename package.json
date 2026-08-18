@@ -19,7 +19,10 @@
 	"type": "module",
 	"exports": {
 		".": "./index.ts",
-		"./preload": "./src/preload.ts"
+		"./preload": "./src/preload.ts",
+		"./run": "./src/run-preload.ts",
+		"./context": "./src/browser/context.ts",
+		"./script": "./src/browser/script-api.ts"
 	},
 	"files": [
 		"index.ts",

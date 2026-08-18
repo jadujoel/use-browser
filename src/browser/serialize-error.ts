@@ -1,17 +1,11 @@
 import type { SerializedError } from "../types";
+import { errorPayload } from "./error-payload";
 import { AssertionError } from "./expect";
 import { safeStringify } from "./safe-stringify";
 
 export const serializeError = (err: unknown): SerializedError => {
-	if (!(err instanceof Error)) {
-		return { name: "Error", message: String(err) };
-	}
-
-	const base: { name: string; message: string; stack?: string } = {
-		name: err.name,
-		message: err.message,
-	};
-	if (err.stack !== undefined) base.stack = err.stack;
+	const base = errorPayload(err);
+	if (!(err instanceof Error)) return base;
 
 	const extras: {
 		cause?: SerializedError;

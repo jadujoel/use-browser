@@ -2,9 +2,20 @@ import { DEFAULT_CONSOLE_DEPTH, ENV } from "./constants";
 import { bunTestPlugin } from "./plugin";
 import { SourceMap } from "./source-map";
 
+/**
+ * Which page entry point drives the bundle.
+ *
+ * `test` registers the user's tests with the in-browser harness and reports one
+ * result per test. `script` evaluates the user's module once and reports a
+ * single exit code — the `bun <file>` path.
+ */
+export type BundleMode = "test" | "script";
+
 export interface BuildBundleOptions {
-	/** Absolute path to the user's test file. */
+	/** Absolute path to the user's test file or script. */
 	readonly userFile: string;
+	/** Defaults to `test`. */
+	readonly mode?: BundleMode;
 }
 
 export interface Bundle {
@@ -65,11 +76,19 @@ const resolveConsoleDepth = (override: number | undefined): number => {
 
 const RUNTIME_ENTRY = new URL("./browser/runtime-entry.ts", import.meta.url)
 	.pathname;
+const SCRIPT_ENTRY = new URL("./browser/script-entry.ts", import.meta.url)
+	.pathname;
 const SHIM_PATH = new URL("./browser/shim.ts", import.meta.url).pathname;
 const CONTEXT_PATH = new URL("./browser/context.ts", import.meta.url).pathname;
+const SCRIPT_API_PATH = new URL("./browser/script-api.ts", import.meta.url)
+	.pathname;
+
+const entryFor = (mode: BundleMode | undefined): string =>
+	mode === "script" ? SCRIPT_ENTRY : RUNTIME_ENTRY;
 
 /**
- * Bundle a user test file together with the `bun:test` shim and runtime entry.
+ * Bundle a user file together with the page entry that drives it — the test
+ * harness entry, or the script entry when `mode` is `script`.
  * Returns the JS bundle text (ESM, target browser) and its source map.
  *
  * The map is kept beside the bundle rather than inlined into it. The page is
@@ -82,7 +101,7 @@ export const buildBundle = async (
 	options: BuildBundleOptions,
 ): Promise<Bundle> => {
 	const result = await Bun.build({
-		entrypoints: [RUNTIME_ENTRY],
+		entrypoints: [entryFor(options.mode)],
 		target: "browser",
 		format: "esm",
 		sourcemap: "external",
@@ -91,6 +110,7 @@ export const buildBundle = async (
 				userFile: options.userFile,
 				shimPath: SHIM_PATH,
 				contextPath: CONTEXT_PATH,
+				scriptApiPath: SCRIPT_API_PATH,
 			}),
 		],
 	});
@@ -127,7 +147,7 @@ export const buildHtmlPage = async (
 	const consoleDepth = resolveConsoleDepth(options.consoleDepth);
 	const prefix = [
 		"<!doctype html>",
-		'<html><head><meta charset="utf-8"><title>bun-browser-test phase 2</title></head>',
+		'<html><head><meta charset="utf-8"><title>use-browser</title></head>',
 		"<body>",
 		"<script>",
 		`window.__btrConsoleDepth = ${JSON.stringify(consoleDepth)};`,

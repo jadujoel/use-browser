@@ -1,6 +1,6 @@
 # Example
 
-Four test files showing the two execution modes side by side.
+Four test files showing the two execution modes side by side, plus one script showing run mode.
 
 ## Files
 
@@ -8,6 +8,7 @@ Four test files showing the two execution modes side by side.
 - [dom-api.test.ts](./dom-api.test.ts) — `"use browser"`. Platform APIs: `URL`, `FormData`, `requestAnimationFrame`.
 - [web-audio.test.ts](./web-audio.test.ts) — `"use browser"`. Web Audio: offline rendering and a live graph.
 - [host.test.ts](./host.test.ts) — no directive. Runs on the Bun host (no `document`).
+- [frames.ts](./frames.ts) — `"use browser"`, but not a test. A script driven by `bun example/frames.ts`.
 
 ## Run
 
@@ -18,6 +19,14 @@ bun run example
 ```
 
 Equivalent to `bun test example/`. The `[test] preload` entry in `bunfig.toml` auto-loads the directive plugin.
+
+The script is a separate command, because `bun test` does not collect it:
+
+```sh
+bun example/frames.ts
+```
+
+Here the top-level `preload` entry in `bunfig.toml` auto-loads the run-mode plugin. It bundles the script into a page, runs it there, and ends the run at the `exit()` call.
 
 ## How it works
 

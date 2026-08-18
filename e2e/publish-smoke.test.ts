@@ -60,7 +60,24 @@ const CONSUMER_PACKAGE_JSON = JSON.stringify(
 	2,
 );
 
-const CONSUMER_BUNFIG = `[test]
+const SMOKE_SCRIPT_SOURCE = `"use browser";
+
+import { exit, keepAlive } from "use-browser/script";
+
+keepAlive();
+
+document.body.innerHTML = '<p id="p">from the page</p>';
+console.log("script says:", document.querySelector("#p")?.textContent);
+
+setTimeout(() => {
+\tconsole.log("timer says:", typeof AudioContext === "function");
+\texit(0);
+}, 50);
+`;
+
+const CONSUMER_BUNFIG = `preload = ["use-browser/run"]
+
+[test]
 preload = ["use-browser/preload"]
 `;
 
@@ -98,6 +115,7 @@ describe("publish smoke", () => {
 		await Bun.write(join(consumerDir, "package.json"), CONSUMER_PACKAGE_JSON);
 		await Bun.write(join(consumerDir, "bunfig.toml"), CONSUMER_BUNFIG);
 		await Bun.write(join(consumerDir, "smoke.test.ts"), SMOKE_TEST_SOURCE);
+		await Bun.write(join(consumerDir, "smoke-script.ts"), SMOKE_SCRIPT_SOURCE);
 
 		// 3. Install the packed tarball with no link/cache to the source repo.
 		const install = await run(
@@ -129,6 +147,21 @@ describe("publish smoke", () => {
 			}
 			expect(result.combined).toContain("1 pass");
 			expect(result.combined).toContain("0 fail");
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	test(
+		"runs a 'use browser' script with `bun <file>` in a fresh project",
+		async () => {
+			const result = await run(["bun", "smoke-script.ts"], consumerDir);
+			if (result.exitCode !== 0) {
+				throw new Error(
+					`expected exit 0, got ${result.exitCode}\n${result.combined}`,
+				);
+			}
+			expect(result.combined).toContain("script says: from the page");
+			expect(result.combined).toContain("timer says: true");
 		},
 		TEST_TIMEOUT_MS,
 	);
