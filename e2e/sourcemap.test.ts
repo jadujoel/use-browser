@@ -33,9 +33,9 @@ const runFixture = async (
 };
 
 /**
- * Regression guard. A browser stack names positions inside the bundle, which
- * the page carries as one `data:text/html` URL. Reports used to point at the
- * end of the test file and printed a code frame around the wrong lines.
+ * Regression guard. A browser stack names positions inside the bundle, which the
+ * page carries as one inline module script. Reports used to point at the end of
+ * the test file and printed a code frame around the wrong lines.
  */
 describe("source maps — failures point at the user's line", () => {
 	test(
@@ -49,8 +49,9 @@ describe("source maps — failures point at the user's line", () => {
 			expect(result.combined).toContain(
 				'9 | \texpect(heading.textContent).toBe("BTR_EXPECTED_TEXT");',
 			);
-			// No frame may leak the bundle's data URL.
+			// No frame may leak the page's own URL, whichever form it takes.
 			expect(result.combined).not.toContain("data:text/html");
+			expect(result.combined).not.toContain("127.0.0.1");
 		},
 		TEST_TIMEOUT_MS,
 	);
@@ -64,6 +65,7 @@ describe("source maps — failures point at the user's line", () => {
 			expect(result.exitCode).not.toBe(0);
 			expect(result.combined).toContain("assertion-line.fixture.ts:9:");
 			expect(result.combined).not.toContain("data:text/html");
+			expect(result.combined).not.toContain("127.0.0.1");
 		},
 		TEST_TIMEOUT_MS,
 	);

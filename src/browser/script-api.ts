@@ -18,7 +18,18 @@
  * ```
  */
 
+import {
+	type ScreenshotFormat,
+	type ScreenshotOptions,
+	screenshot,
+} from "./screenshot";
 import { scriptLifecycle } from "./script-control";
+
+/**
+ * Captures the page as it looks now. Same function the test API exposes — a
+ * script and a test both reach the host through the control channel.
+ */
+export { type ScreenshotFormat, type ScreenshotOptions, screenshot };
 
 /**
  * Keeps the run open after module evaluation settles. Call it during module

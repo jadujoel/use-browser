@@ -174,9 +174,10 @@ describe("run mode — failures", () => {
 			expect(result.combined).toContain("before the throw");
 			expect(result.combined).toContain("Error: script blew up");
 			// The stack names the user's own file and the line that threw, not the
-			// data: URL the page was navigated to.
+			// URL the page was navigated to.
 			expect(result.combined).toContain("e2e/fixtures/run/throws.ts:4:");
 			expect(result.combined).not.toContain("data:text/html");
+			expect(result.combined).not.toContain("127.0.0.1");
 		},
 		TEST_TIMEOUT_MS,
 	);

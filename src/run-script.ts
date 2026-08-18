@@ -5,6 +5,7 @@ import {
 	isConsoleForwardingEnabled,
 } from "./console-forward";
 import { ENV } from "./constants";
+import { ControlServer } from "./control-server";
 import { getSharedDriver, type WebViewDriver } from "./driver";
 import { probeLoadError } from "./load-error";
 import { captureScreenshot } from "./screenshot";
@@ -125,21 +126,33 @@ const withTimeout = async <T>(
 export const runScriptWithDriver = async (
 	options: RunScriptOptions,
 ): Promise<ScriptRunResult> => {
+	// The page HTML carries the control URL, so the server starts first.
+	const control = ControlServer.start({
+		userFile: options.userFile,
+		...(options.screenshotsDir === undefined
+			? {}
+			: { dir: options.screenshotsDir }),
+	});
 	const page = await buildHtmlPage({
 		userFile: options.userFile,
 		mode: "script",
+		controlUrl: control.url,
+	}).catch((err: unknown) => {
+		control.stop();
+		throw err;
 	});
 	const mapping = stackMappingOf(page);
 	const driver = options.driver ?? getSharedDriver();
 	const lease = await driver.acquire();
+	control.attach(lease.view);
 	let abandoned = false;
 
 	try {
 		if (isConsoleForwardingEnabled()) {
 			lease.setConsoleHandler(forwardingConsoleHandler);
 		}
-		const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(page.html)}`;
-		await lease.view.navigate(dataUrl);
+		control.setPage(page.html);
+		await lease.view.navigate(control.pageUrl);
 
 		// __ubRunScript is installed synchronously at the top of the script entry,
 		// so it is there whenever the bundled module evaluated at all. If it is
@@ -207,5 +220,8 @@ export const runScriptWithDriver = async (
 			}
 			lease.release();
 		}
+		// Last, so the page keeps its document and channel until it is gone. An
+		// abandoned view still loses the channel: its run is over either way.
+		control.stop();
 	}
 };

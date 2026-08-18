@@ -5,11 +5,19 @@
  * v1 dispatches real DOM events from inside the page. They bubble, React /
  * Vue / Solid handlers respond to them, and they're enough for the vast
  * majority of component tests. They do *not* have `isTrusted: true` — to get
- * those, the test would need to round-trip to the host's `view.click()` /
- * `view.type()` methods. That's deferred until the runner exposes a host RPC
- * channel that doesn't conflict with the in-flight `view.evaluate()` running
- * the test itself.
+ * those, the test would have to round-trip to the host's `view.click()` /
+ * `view.type()` methods. `screenshot()` already rides such a round-trip over
+ * the control channel, so trusted input can follow the same way when a test
+ * needs it.
  */
+
+import {
+	type ScreenshotFormat,
+	type ScreenshotOptions,
+	screenshot,
+} from "./screenshot";
+
+export { type ScreenshotFormat, type ScreenshotOptions, screenshot };
 
 const queryOrThrow = (selector: string): Element => {
 	const el = document.querySelector(selector);
@@ -120,6 +128,8 @@ export interface Page {
 	waitFor(selector: string, options?: PageWaitForOptions): Promise<Element>;
 	/** Pause for `ms` milliseconds — useful for sleeping past async UI work. */
 	sleep(ms: number): Promise<void>;
+	/** Capture the page as it looks now and resolve with the path written. */
+	screenshot(nameOrOptions?: string | ScreenshotOptions): Promise<string>;
 }
 
 const DEFAULT_WAIT_TIMEOUT_MS = 5_000;
@@ -152,4 +162,6 @@ export const page: Page = {
 	},
 
 	sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+
+	screenshot: (nameOrOptions) => screenshot(nameOrOptions),
 };

@@ -3,6 +3,7 @@ import {
 	forwardingConsoleHandler,
 	isConsoleForwardingEnabled,
 } from "./console-forward";
+import { ControlServer } from "./control-server";
 import { getSharedDriver, type WebViewDriver } from "./driver";
 import { type BrowserLoadError, probeLoadError } from "./load-error";
 import { captureScreenshot } from "./screenshot";
@@ -93,9 +94,10 @@ const errorFromBrowserLoad = (
  * the final page state and surfaces its path back to the caller — the caller
  * is responsible for attaching the path to the matching test's error message.
  *
- * v1 takes a single screenshot per file (the final DOM state after all tests).
- * Per-test screenshots would require driving tests one-at-a-time from the host
- * side, which is deferred until the harness exposes a single-test entry point.
+ * The failure screenshot is one per file — the final DOM state after all tests,
+ * because the host drives the whole file with a single `evaluate()`. A test that
+ * wants the DOM at an exact moment calls `screenshot()` itself, which the
+ * control channel answers while that `evaluate()` is still in flight.
  *
  * @throws {Error} if the bundle build fails, the WebView cannot navigate, or
  *   the user file threw at module-evaluation time before registering tests.
@@ -104,96 +106,111 @@ export const runUserFileWithDriver = async (
 	options: RunUserFileOptions,
 ): Promise<RunResult> => {
 	const update = isSnapshotUpdateRun();
-	const page = await buildHtmlPage({
+	// The page HTML carries the control URL, so the server starts first. It
+	// holds no browser resources until `attach`, so an early throw costs
+	// nothing but the `stop()` in the outer `finally`.
+	const control = ControlServer.start({
 		userFile: options.userFile,
-		snapshots: { saved: await readSnapshots(options.userFile), update },
+		...(options.screenshotsDir === undefined
+			? {}
+			: { dir: options.screenshotsDir }),
 	});
-	const mapping = stackMappingOf(page);
-	const driver = options.driver ?? getSharedDriver();
-	const lease = await driver.acquire();
-
 	try {
-		if (isConsoleForwardingEnabled()) {
-			lease.setConsoleHandler(forwardingConsoleHandler);
-		}
-		const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(page.html)}`;
-		await lease.view.navigate(dataUrl);
-
-		// __btrRun is installed synchronously at the top of the runtime entry,
-		// so it should always be present after navigation succeeds. If it isn't,
-		// the bundled module itself failed to evaluate (e.g. a SyntaxError in
-		// the user file that survived bundling, or a missing import). Surface
-		// a clear message instead of letting evaluate() throw "is not a function".
-		const hasRunner = (await lease.view.evaluate(
-			"typeof window.__btrRun === 'function'",
-		)) as boolean;
-		if (!hasRunner) {
-			const loadError = await probeLoadError(lease.view);
-			if (loadError !== undefined) {
-				throw errorFromBrowserLoad(options.userFile, loadError, mapping);
-			}
-			throw new Error(
-				`"use browser" file did not initialise the in-browser test harness\n` +
-					`  file: ${options.userFile}\n` +
-					"  cause: window.__btrRun was never installed by the bundled module.\n" +
-					"  hint: the bundled module likely failed to evaluate. Browser-side " +
-					"console output is forwarded to this terminal — check it for the " +
-					"underlying error.",
-			);
-		}
-
-		let results: readonly TestResult[];
-		try {
-			results = (await lease.view.evaluate(
-				"window.__btrRun()",
-			)) as readonly TestResult[];
-		} catch (runErr) {
-			// __btrRun() rejects when the user file threw at module-eval time.
-			// Prefer the structured payload the runtime entry stashed on
-			// window.__btrLoadError — it preserves the original name/stack.
-			const loadError = await probeLoadError(lease.view);
-			if (loadError !== undefined) {
-				throw errorFromBrowserLoad(options.userFile, loadError, mapping);
-			}
-			throw runErr;
-		}
-
-		await persistSnapshots(lease, options.userFile);
-
-		const failureCount = results.reduce((n, r) => (r.ok ? n : n + 1), 0);
-		const screenshotPath =
-			failureCount === 0
-				? undefined
-				: await captureScreenshot({
-						view: lease.view,
-						userFile: options.userFile,
-						...(options.screenshotsDir === undefined
-							? {}
-							: { dir: options.screenshotsDir }),
-					});
-
-		const augmented: TestResultWithMeta[] = results.map((r) => {
-			if (r.ok) return r;
-			const error =
-				r.error === undefined
-					? undefined
-					: mapSerializedError(r.error, mapping);
-			const mapped = error === undefined ? r : { ...r, error };
-			return screenshotPath === undefined
-				? mapped
-				: { ...mapped, screenshotPath };
+		const page = await buildHtmlPage({
+			userFile: options.userFile,
+			snapshots: { saved: await readSnapshots(options.userFile), update },
+			controlUrl: control.url,
 		});
+		const mapping = stackMappingOf(page);
+		const driver = options.driver ?? getSharedDriver();
+		const lease = await driver.acquire();
+		control.attach(lease.view);
 
-		if (screenshotPath !== undefined) {
-			return { results: augmented, screenshotPath };
-		}
-		return { results: augmented };
-	} finally {
 		try {
-			await lease.view.navigate("about:blank");
-		} catch {
-			// View may be in a bad state — release anyway so the slot frees up.
+			if (isConsoleForwardingEnabled()) {
+				lease.setConsoleHandler(forwardingConsoleHandler);
+			}
+			control.setPage(page.html);
+			await lease.view.navigate(control.pageUrl);
+
+			// __btrRun is installed synchronously at the top of the runtime entry,
+			// so it should always be present after navigation succeeds. If it isn't,
+			// the bundled module itself failed to evaluate (e.g. a SyntaxError in
+			// the user file that survived bundling, or a missing import). Surface
+			// a clear message instead of letting evaluate() throw "is not a function".
+			const hasRunner = (await lease.view.evaluate(
+				"typeof window.__btrRun === 'function'",
+			)) as boolean;
+			if (!hasRunner) {
+				const loadError = await probeLoadError(lease.view);
+				if (loadError !== undefined) {
+					throw errorFromBrowserLoad(options.userFile, loadError, mapping);
+				}
+				throw new Error(
+					`"use browser" file did not initialise the in-browser test harness\n` +
+						`  file: ${options.userFile}\n` +
+						"  cause: window.__btrRun was never installed by the bundled module.\n" +
+						"  hint: the bundled module likely failed to evaluate. Browser-side " +
+						"console output is forwarded to this terminal — check it for the " +
+						"underlying error.",
+				);
+			}
+
+			let results: readonly TestResult[];
+			try {
+				results = (await lease.view.evaluate(
+					"window.__btrRun()",
+				)) as readonly TestResult[];
+			} catch (runErr) {
+				// __btrRun() rejects when the user file threw at module-eval time.
+				// Prefer the structured payload the runtime entry stashed on
+				// window.__btrLoadError — it preserves the original name/stack.
+				const loadError = await probeLoadError(lease.view);
+				if (loadError !== undefined) {
+					throw errorFromBrowserLoad(options.userFile, loadError, mapping);
+				}
+				throw runErr;
+			}
+
+			await persistSnapshots(lease, options.userFile);
+
+			const failureCount = results.reduce((n, r) => (r.ok ? n : n + 1), 0);
+			const screenshotPath =
+				failureCount === 0
+					? undefined
+					: await captureScreenshot({
+							view: lease.view,
+							userFile: options.userFile,
+							...(options.screenshotsDir === undefined
+								? {}
+								: { dir: options.screenshotsDir }),
+						});
+
+			const augmented: TestResultWithMeta[] = results.map((r) => {
+				if (r.ok) return r;
+				const error =
+					r.error === undefined
+						? undefined
+						: mapSerializedError(r.error, mapping);
+				const mapped = error === undefined ? r : { ...r, error };
+				return screenshotPath === undefined
+					? mapped
+					: { ...mapped, screenshotPath };
+			});
+
+			if (screenshotPath !== undefined) {
+				return { results: augmented, screenshotPath };
+			}
+			return { results: augmented };
+		} finally {
+			try {
+				await lease.view.navigate("about:blank");
+			} catch {
+				// View may be in a bad state — release anyway so the slot frees up.
+			}
+			lease.release();
 		}
-		lease.release();
+	} finally {
+		control.stop();
 	}
 };

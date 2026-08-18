@@ -4,12 +4,11 @@ import type { SerializedError } from "./types";
 /**
  * Rewrites browser stack traces so they name the user's source file.
  *
- * A frame produced in the WebView points into the bundle, which the page
- * carries as one giant `data:text/html` URL. Unmapped, a single frame prints
- * hundreds of kilobytes of percent-encoded HTML and no usable location. This
- * module parses those frames, maps them back through the bundle's source map,
- * and re-emits them in V8 form — the shape `bun test` parses to draw its code
- * frame.
+ * A frame produced in the WebView points into the bundle, which the page carries
+ * as one inline module script. Unmapped, a frame names the page URL and a line
+ * of generated code, so it carries no usable location. This module parses those
+ * frames, maps them back through the bundle's source map, and re-emits them in
+ * V8 form — the shape `bun test` parses to draw its code frame.
  */
 
 export interface StackFrame {

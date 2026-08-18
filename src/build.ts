@@ -1,4 +1,4 @@
-import { DEFAULT_CONSOLE_DEPTH, ENV } from "./constants";
+import { DEFAULT_CONSOLE_DEPTH, ENV, GLOBAL_CONTROL_URL } from "./constants";
 import { bunTestPlugin } from "./plugin";
 import { SourceMap } from "./source-map";
 
@@ -60,6 +60,12 @@ export interface BuildHtmlPageOptions extends BuildBundleOptions {
 	 * blowing up output for deeply nested scene trees.
 	 */
 	readonly consoleDepth?: number;
+	/**
+	 * Base URL of the host control channel, from `ControlServer.url`. The page
+	 * needs it for `screenshot()`. Omit it and `screenshot()` throws with a
+	 * hint instead.
+	 */
+	readonly controlUrl?: string;
 }
 
 const parseDepthEnv = (raw: string | undefined): number | undefined => {
@@ -91,9 +97,9 @@ const entryFor = (mode: BundleMode | undefined): string =>
  * harness entry, or the script entry when `mode` is `script`.
  * Returns the JS bundle text (ESM, target browser) and its source map.
  *
- * The map is kept beside the bundle rather than inlined into it. The page is
- * navigated to as a `data:` URL, so an inline map would roughly double the
- * bytes the WebView has to decode on every file.
+ * The map is kept beside the bundle rather than inlined into it. An inline map
+ * would roughly double the bytes the WebView has to load for every file, and
+ * the host maps the stacks itself.
  *
  * @throws {Error} If `Bun.build` fails or produces no output.
  */
@@ -153,6 +159,7 @@ export const buildHtmlPage = async (
 		`window.__btrConsoleDepth = ${JSON.stringify(consoleDepth)};`,
 		`window.__btrSnapshots = ${JSON.stringify(options.snapshots?.saved ?? {})};`,
 		`window.__btrSnapshotUpdate = ${JSON.stringify(options.snapshots?.update ?? false)};`,
+		`window.${GLOBAL_CONTROL_URL} = ${JSON.stringify(options.controlUrl)};`,
 		"window.__btrLoadError = undefined;",
 		"window.addEventListener('error', function (e) {",
 		"  if (window.__btrLoadError !== undefined) return;",

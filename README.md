@@ -89,6 +89,62 @@ When the assertion lives in a helper module, the mapped frames are added to the 
 
 See [example/](./example/) for a counter test, a DOM/platform-API test, a Web Audio test, and a host-side test sitting side by side.
 
+## Screenshots
+
+`screenshot()` captures whatever is on the page at the moment you call it. It
+takes no arguments, and it needs no context object:
+
+```ts
+"use browser";
+
+import { expect, test } from "bun:test";
+import { screenshot } from "use-browser/context";
+
+test("renders the empty state", async () => {
+  document.body.innerHTML = `<p class="empty">Nothing here yet</p>`;
+  const path = await screenshot();
+  expect(path).toContain("renders_the_empty_state");
+  // → test-results/my_component_test-renders_the_empty_state-1.png
+});
+```
+
+The page cannot capture itself, so the call travels to the host over a loopback
+control channel the runner starts for the length of the run. The host captures
+its `Bun.WebView`, writes the file, and answers with the path. Your `await`
+resolves after the file is written, so the image shows the DOM as it was at the
+call — not as it looks when the test ends.
+
+| Call | Writes |
+|---|---|
+| `screenshot()` | `test-results/<file>-<test>-<n>.png` |
+| `screenshot("hero")` | `test-results/hero.png` |
+| `screenshot({ name: "hero", format: "jpeg", quality: 90 })` | `test-results/hero.jpg` |
+
+Every call returns the path the host wrote. Auto-generated names carry a
+counter, so two calls in one test write two files. `format` accepts `png`
+(default), `jpeg`, and `webp` — `webp` requires the Chrome backend.
+`BTR_SCREENSHOTS_DIR` moves the whole run somewhere other than
+`./test-results`.
+
+`page.screenshot()` is the same function, for code that already holds the
+`page` helper. A `"use browser"` script imports it from `use-browser/script`
+instead:
+
+```ts
+"use browser";
+
+import { screenshot } from "use-browser/script";
+
+document.body.innerHTML = "<h1>ready</h1>";
+console.log("wrote", await screenshot("ready"));
+```
+
+`screenshot()` throws when the page has no control channel — a page you drive
+yourself through `Bun.WebView` has to call `view.screenshot()` instead.
+
+This is separate from the screenshot the runner writes on its own when a test
+or a script fails. That one is best-effort and never masks the failure.
+
 ## Run mode — `bun <file>`
 
 The directive is not only for tests. A plain script that starts with `"use browser"` runs in the browser too, with `bun <file>`.
@@ -162,8 +218,9 @@ setTimeout(() => {
 |---|---|
 | `keepAlive()` | Keeps the run open after module evaluation settles. Call it during module evaluation. |
 | `exit(code?)` | Ends the run. `code` becomes the exit code of the `bun <file>` process and defaults to `0`. |
+| `screenshot(name?)` | Captures the page as it looks now and resolves with the path written. Also exported from `use-browser/context`. |
 
-Both are page-side only. Calling either from a `bun test` browser test throws an error that names the limitation.
+`keepAlive()` and `exit()` are script-only. Calling either from a `bun test` browser test throws an error that names the limitation. `screenshot()` works in both modes.
 
 An error that escapes into the event loop — a throw inside a listener, a rejected floating promise — ends the run and exits `1`, so a broken long-lived script never hangs. `BTR_RUN_TIMEOUT_MS` puts an upper bound on a run that would otherwise never end.
 
@@ -234,6 +291,7 @@ All knobs are read from `process.env` on the host side. Set them when invoking
 | `BTR_BACKEND` | `webkit` on macOS, `chrome` elsewhere | Force a specific backend (`webkit` or `chrome`). |
 | `BTR_CONSOLE_DEPTH` | `3` | Max nesting depth used when the in-browser console patch snapshots host objects (AudioContext, DOM nodes, …) for forwarded `console.*` output. |
 | `BTR_UPDATE_SNAPSHOTS` | _off_ | Set to `1` to rewrite every snapshot the run compares. Equivalent to passing `--update-snapshots` to `bun test`. |
+| `BTR_SCREENSHOTS_DIR` | `./test-results` | Directory every screenshot of the run goes into — both the ones `screenshot()` asks for and the ones the runner writes on failure. |
 | `BTR_RUN_TIMEOUT_MS` | _off_ | Run mode only. Fail a `bun <file>` run that has not finished after this many milliseconds. Unset means a script that calls `keepAlive()` may run for as long as it wants. |
 
 ## Programmatic API

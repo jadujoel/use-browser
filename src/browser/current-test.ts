@@ -11,3 +11,6 @@ export const setCurrentTestName = (name: string | undefined): void => {
 
 export const getCurrentTestName = (): string =>
 	currentTestName ?? "<outside a test>";
+
+/** The raw name, or undefined outside a test — screenshot names need that. */
+export const peekCurrentTestName = (): string | undefined => currentTestName;

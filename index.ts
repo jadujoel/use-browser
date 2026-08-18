@@ -25,6 +25,12 @@ export {
 	MODULE_USER_FILE,
 	USE_BROWSER_DIRECTIVE,
 } from "./src/constants";
+export {
+	ControlServer,
+	type ControlServerStartOptions,
+	type ScreenshotRequest,
+	type ScreenshotResponse,
+} from "./src/control-server";
 export { hasUseBrowserDirective } from "./src/detect-directive";
 export {
 	type Backend,
@@ -57,6 +63,18 @@ export {
 	type RunUserFileOptions,
 	runUserFileWithDriver,
 } from "./src/runner";
+export {
+	type CaptureScreenshotOptions,
+	captureScreenshot,
+	DEFAULT_SCREENSHOT_DIR,
+	resolveScreenshotDir,
+	type ScreenshotFormat,
+	type ScreenshotNameRequest,
+	ScreenshotNamer,
+	type ScreenshotNamerFromOptions,
+	type WriteScreenshotOptions,
+	writeScreenshot,
+} from "./src/screenshot";
 export {
 	type GeneratedPosition,
 	type OriginalPosition,
