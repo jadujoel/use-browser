@@ -1,5 +1,5 @@
 import type { ScriptOutcome } from "./browser/script-entry";
-import { buildHtmlPage } from "./build";
+import { buildBundle, buildHtmlPage } from "./build";
 import {
 	forwardingConsoleHandler,
 	isConsoleForwardingEnabled,
@@ -7,9 +7,14 @@ import {
 import { ENV } from "./constants";
 import { ControlServer } from "./control-server";
 import { getSharedDriver, type WebViewDriver } from "./driver";
+import { readTargetUrl, readTargetWaitMs, runExternalScript } from "./external";
 import { probeLoadError } from "./load-error";
 import { captureScreenshot } from "./screenshot";
-import { mapSerializedError, stackMappingOf } from "./stack-mapping";
+import {
+	externalMapping,
+	mapSerializedError,
+	stackMappingOf,
+} from "./stack-mapping";
 import type { SerializedError } from "./types";
 
 export interface RunScriptOptions {
@@ -110,6 +115,92 @@ const withTimeout = async <T>(
 };
 
 /**
+ * Runs a `"use browser"` script against a real website.
+ *
+ * The bundle is injected into the target page instead of being served from the
+ * loopback control page, so the script runs in the site's own origin. The host
+ * polls the shared state for the outcome and for screenshot requests.
+ */
+const runAgainstTarget = async (
+	options: RunScriptOptions,
+	targetUrl: string,
+): Promise<ScriptRunResult> => {
+	const bundle = await buildBundle({
+		userFile: options.userFile,
+		mode: "script",
+	});
+	const driver = options.driver ?? getSharedDriver();
+	const lease = await driver.acquire();
+	const timeoutMs = resolveTimeout(options.timeoutMs);
+	let abandoned = false;
+
+	try {
+		if (isConsoleForwardingEnabled()) {
+			lease.setConsoleHandler(forwardingConsoleHandler);
+		}
+		await lease.view.navigate(targetUrl);
+		const waitMs = readTargetWaitMs();
+		if (waitMs > 0) {
+			await new Promise((resolve) => setTimeout(resolve, waitMs));
+		}
+
+		const result = await runExternalScript({
+			view: lease.view,
+			userFile: options.userFile,
+			code: bundle.code,
+			...(options.screenshotsDir === undefined
+				? {}
+				: { screenshotsDir: options.screenshotsDir }),
+			...(timeoutMs === undefined ? {} : { timeoutMs }),
+		});
+		if (result.error === undefined) {
+			if (result.navigatedTo !== undefined) {
+				console.log(
+					`the target page navigated during the run — the script's context ended with it\n` +
+						`  now at: ${result.navigatedTo}\n` +
+						(result.screenshotPath === undefined
+							? ""
+							: `  screenshot: ${result.screenshotPath}`),
+				);
+			}
+			return { exitCode: result.exitCode };
+		}
+
+		const screenshotPath = await captureScreenshot({
+			view: lease.view,
+			userFile: options.userFile,
+			...(options.screenshotsDir === undefined
+				? {}
+				: { dir: options.screenshotsDir }),
+		});
+		throw ScriptRunError.from({
+			// The bundle runs as its own module, so a browser frame line is
+			// already a bundle line.
+			error: mapSerializedError(
+				result.error,
+				externalMapping(bundle.sourceMap),
+			),
+			...(screenshotPath === undefined ? {} : { screenshotPath }),
+		});
+	} catch (err) {
+		if (err instanceof ScriptRunError) throw err;
+		// The evaluate() that drives the run may still be in flight, so this
+		// view can neither be talked to nor handed to the next lease.
+		abandoned = true;
+		throw err;
+	} finally {
+		if (!abandoned) {
+			try {
+				await lease.view.navigate("about:blank");
+			} catch {
+				// View may be in a bad state — release anyway so the slot frees up.
+			}
+			lease.release();
+		}
+	}
+};
+
+/**
  * Bundle a `"use browser"` script, lease a WebView, evaluate the script inside
  * it, and return the exit code the script asked for.
  *
@@ -126,6 +217,11 @@ const withTimeout = async <T>(
 export const runScriptWithDriver = async (
 	options: RunScriptOptions,
 ): Promise<ScriptRunResult> => {
+	const targetUrl = await readTargetUrl(options.userFile);
+	if (targetUrl !== undefined) {
+		return await runAgainstTarget(options, targetUrl);
+	}
+
 	// The page HTML carries the control URL, so the server starts first.
 	const control = ControlServer.start({
 		userFile: options.userFile,

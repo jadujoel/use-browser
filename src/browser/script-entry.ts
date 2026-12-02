@@ -10,6 +10,7 @@
 import type { SerializedError } from "../types";
 import { patchConsole } from "./console-patch";
 import { errorPayload } from "./error-payload";
+import { isExternalMode, startExternalRun } from "./external-bridge";
 import { scriptLifecycle } from "./script-control";
 
 export type ScriptOutcome =
@@ -85,4 +86,12 @@ const runScript = async (): Promise<ScriptOutcome> => {
 	}
 };
 
-(window as unknown as ScriptWindow).__ubRunScript = runScript;
+// In the default mode the host calls `__ubRunScript()` once and awaits it —
+// that evaluate stays in flight for the whole run. In external mode the host
+// cannot hold an evaluate (it has to keep polling the shared state instead),
+// so the page starts the script itself and records the outcome there.
+if (isExternalMode()) {
+	startExternalRun(runScript);
+} else {
+	(window as unknown as ScriptWindow).__ubRunScript = runScript;
+}

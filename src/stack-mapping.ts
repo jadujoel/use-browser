@@ -25,6 +25,19 @@ export const stackMappingOf = (page: BrowserPage): StackMapping | undefined =>
 		: { sourceMap: page.sourceMap, bundleStartLine: page.bundleStartLine };
 
 /**
+ * The mapping for a bundle injected as its own module.
+ *
+ * An inline module script counts its frames from the top of the document, so
+ * the page has to say where the bundle starts. A module loaded on its own — a
+ * blob URL, say — counts from the top of the bundle, so its frames are already
+ * bundle lines.
+ */
+export const externalMapping = (
+	sourceMap: SourceMap | undefined,
+): StackMapping | undefined =>
+	sourceMap === undefined ? undefined : { sourceMap, bundleStartLine: 1 };
+
+/**
  * Rewrites a browser-side stack so its frames name the user's own files and
  * lines. Returns the error unchanged when the page carries no source map.
  */

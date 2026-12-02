@@ -9,6 +9,7 @@
 
 import { CONTROL_ROUTE_SCREENSHOT, GLOBAL_CONTROL_URL } from "../constants";
 import { peekCurrentTestName } from "./current-test";
+import { isExternalMode, requestScreenshot } from "./external-bridge";
 
 /** Image formats the host accepts. `webp` requires the Chrome backend. */
 export type ScreenshotFormat = "png" | "jpeg" | "webp";
@@ -77,6 +78,14 @@ export const screenshot = async (
 ): Promise<string> => {
 	const options = asOptions(nameOrOptions);
 	const testName = peekCurrentTestName();
+	// In external mode the page is a real website, so the loopback channel is
+	// out of reach. The shared state object carries the request instead.
+	if (isExternalMode()) {
+		return await requestScreenshot({
+			...options,
+			...(testName === undefined ? {} : { testName }),
+		});
+	}
 	const response = await fetch(`${controlUrl()}/${CONTROL_ROUTE_SCREENSHOT}`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },

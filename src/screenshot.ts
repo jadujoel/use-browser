@@ -8,12 +8,13 @@
  */
 
 import { ENV } from "./constants";
+import type { BrowserView, ScreenshotFormat } from "./view";
 
-/** Image formats `Bun.WebView.screenshot` accepts. `webp` requires Chrome. */
-export type ScreenshotFormat = "png" | "jpeg" | "webp";
+/** Image formats a capture accepts. `webp` requires Chrome. */
+export type { ScreenshotFormat } from "./view";
 
 export interface CaptureScreenshotOptions {
-	readonly view: Bun.WebView;
+	readonly view: BrowserView;
 	/** Absolute path of the `"use browser"` file, used to name the file. */
 	readonly userFile: string;
 	/**
@@ -24,7 +25,7 @@ export interface CaptureScreenshotOptions {
 }
 
 export interface WriteScreenshotOptions {
-	readonly view: Bun.WebView;
+	readonly view: BrowserView;
 	/** Where to write, including the extension. */
 	readonly path: string;
 	/** Defaults to `png`. */
@@ -123,12 +124,11 @@ export class ScreenshotNamer {
 export const writeScreenshot = async (
 	options: WriteScreenshotOptions,
 ): Promise<string> => {
-	const buf = await options.view.screenshot({
-		encoding: "buffer",
+	const bytes = await options.view.capturePng({
 		format: options.format ?? "png",
 		...(options.quality === undefined ? {} : { quality: options.quality }),
 	});
-	await Bun.write(options.path, buf);
+	await Bun.write(options.path, bytes);
 	return options.path;
 };
 
