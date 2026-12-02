@@ -1,5 +1,6 @@
 import type { ScriptOutcome } from "./browser/script-entry";
 import { buildBundle, buildHtmlPage } from "./build";
+import { CdpView } from "./cdp-view";
 import {
 	forwardingConsoleHandler,
 	isConsoleForwardingEnabled,
@@ -8,8 +9,10 @@ import { ENV } from "./constants";
 import { ControlServer } from "./control-server";
 import { getSharedDriver, type WebViewDriver } from "./driver";
 import { readTargetUrl, readTargetWaitMs, runExternalScript } from "./external";
+import { launchVisibleChrome } from "./headful-chrome";
 import { probeLoadError } from "./load-error";
 import { captureScreenshot } from "./screenshot";
+import type { SourceMap } from "./source-map";
 import {
 	externalMapping,
 	mapSerializedError,
@@ -114,12 +117,90 @@ const withTimeout = async <T>(
 	}
 };
 
+const isEnabled = (raw: string | undefined): boolean =>
+	raw !== undefined && raw !== "" && raw !== "0" && raw !== "false";
+
+/**
+ * Runs the script in a Chrome the user can see.
+ *
+ * The tab is opened in the browser, so the run happens on screen. Everything
+ * else is the same as the headless path: the bundle is injected into the
+ * target page, the host polls the shared state, and input events go through
+ * the DevTools protocol, so the page receives trusted events.
+ */
+const runAgainstCdpTarget = async (
+	options: RunScriptOptions,
+	targetUrl: string,
+	bundle: { readonly code: string; readonly sourceMap?: SourceMap },
+	endpoint: string,
+): Promise<ScriptRunResult> => {
+	const view = await CdpView.open({
+		endpoint,
+		...(isConsoleForwardingEnabled()
+			? { onConsole: forwardingConsoleHandler }
+			: {}),
+		closeTab: isEnabled(process.env[ENV.CDP_CLOSE_TAB]),
+	});
+	const timeoutMs = resolveTimeout(options.timeoutMs);
+	try {
+		await view.navigate(targetUrl);
+		const waitMs = readTargetWaitMs();
+		if (waitMs > 0) {
+			await new Promise((resolve) => setTimeout(resolve, waitMs));
+		}
+
+		const result = await runExternalScript({
+			view,
+			userFile: options.userFile,
+			code: bundle.code,
+			...(options.screenshotsDir === undefined
+				? {}
+				: { screenshotsDir: options.screenshotsDir }),
+			...(timeoutMs === undefined ? {} : { timeoutMs }),
+		});
+		if (result.error === undefined) {
+			if (result.navigatedTo !== undefined) {
+				console.log(
+					`the target page navigated during the run — the script's context ended with it\n` +
+						`  now at: ${result.navigatedTo}\n` +
+						(result.screenshotPath === undefined
+							? ""
+							: `  screenshot: ${result.screenshotPath}`),
+				);
+			}
+			return { exitCode: result.exitCode };
+		}
+
+		const screenshotPath = await captureScreenshot({
+			view,
+			userFile: options.userFile,
+			...(options.screenshotsDir === undefined
+				? {}
+				: { dir: options.screenshotsDir }),
+		});
+		throw ScriptRunError.from({
+			error: mapSerializedError(
+				result.error,
+				externalMapping(bundle.sourceMap),
+			),
+			...(screenshotPath === undefined ? {} : { screenshotPath }),
+		});
+	} finally {
+		view.close();
+	}
+};
+
 /**
  * Runs a `"use browser"` script against a real website.
  *
  * The bundle is injected into the target page instead of being served from the
  * loopback control page, so the script runs in the site's own origin. The host
  * polls the shared state for the outcome and for screenshot requests.
+ *
+ * The browser comes in two flavours. By default it is a headless
+ * `Bun.WebView`. With `BTR_HEADFUL` the host starts a Chrome with a window on
+ * screen and drives that; with `BTR_CDP_URL` it drives a Chrome that is
+ * already running.
  */
 const runAgainstTarget = async (
 	options: RunScriptOptions,
@@ -129,6 +210,24 @@ const runAgainstTarget = async (
 		userFile: options.userFile,
 		mode: "script",
 	});
+	const endpoint = process.env[ENV.CDP_URL];
+	if (endpoint !== undefined && endpoint !== "") {
+		return await runAgainstCdpTarget(options, targetUrl, bundle, endpoint);
+	}
+	if (isEnabled(process.env[ENV.HEADFUL])) {
+		const chrome = await launchVisibleChrome();
+		try {
+			return await runAgainstCdpTarget(
+				options,
+				targetUrl,
+				bundle,
+				chrome.endpoint,
+			);
+		} finally {
+			if (!isEnabled(process.env[ENV.HEADFUL_KEEP])) chrome.stop();
+		}
+	}
+
 	const driver = options.driver ?? getSharedDriver();
 	const lease = await driver.acquire();
 	const timeoutMs = resolveTimeout(options.timeoutMs);

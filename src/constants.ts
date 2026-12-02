@@ -58,6 +58,18 @@ export const ENV = {
 	TARGET_URL: "BTR_TARGET_URL",
 	/** Extra milliseconds to wait after the target page loads. */
 	TARGET_WAIT_MS: "BTR_TARGET_WAIT_MS",
+	/** DevTools endpoint of a Chrome to drive instead of a headless WebView. */
+	CDP_URL: "BTR_CDP_URL",
+	/** Close the tab the run opened in that Chrome. */
+	CDP_CLOSE_TAB: "BTR_CDP_CLOSE_TAB",
+	/** Start a visible Chrome and drive that. */
+	HEADFUL: "BTR_HEADFUL",
+	/** Keep a started Chrome open after the run. */
+	HEADFUL_KEEP: "BTR_HEADFUL_KEEP",
+	/** Profile directory for the Chrome `BTR_HEADFUL` starts. */
+	HEADFUL_PROFILE: "BTR_HEADFUL_PROFILE",
+	/** Path of the browser binary to start. */
+	CHROME_PATH: "BTR_CHROME_PATH",
 } as const;
 
 /**
