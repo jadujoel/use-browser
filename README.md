@@ -243,6 +243,137 @@ bun index.ts --useBrowser
 | Ends when | the last test finishes | module evaluation settles, or `exit()` is called |
 | Snapshots | `__snapshots__/<file>.snap` | not used |
 
+## External targets — run against a real website
+
+By default a `"use browser"` file runs in a page the host serves from
+`127.0.0.1`. That page is same-origin with the host, and sealed off from the
+internet: it can see its own document and nothing else.
+
+Give the script a **target** and it runs inside that page instead. The DOM it
+reads is the site's DOM, its `fetch` reaches the internet, its cookies are the
+site's cookies, and the origin in `location.origin` is the site's own.
+
+### 1. Name the target
+
+Either in the file:
+
+```ts
+"use browser";
+// @use-browser-target https://example.com
+```
+
+or on the command line, which wins over the file:
+
+```sh
+BTR_TARGET_URL=https://example.com bun my-script.ts
+```
+
+### 2. Write the script
+
+```ts
+"use browser";
+// @use-browser-target https://example.com
+
+console.log("title:", document.title);
+console.log("origin:", location.origin);
+
+const response = await fetch("https://example.com/api");
+console.log("status:", response.status);
+```
+
+```sh
+bun my-script.ts
+```
+
+### A visible browser
+
+`Bun.WebView` cannot have a window — Bun 1.4.5 answers `headless: false` with
+"not yet implemented" — so by default a target runs in a headless browser. To
+watch the run, drive a Chrome with a window instead:
+
+```sh
+BTR_HEADFUL=1 bun my-script.ts
+```
+
+The host starts a Chrome, opens a tab on the target, and runs the script in
+it. The window stays on screen while the script works, and closes when the
+run ends. Set `BTR_HEADFUL_KEEP=1` to leave it open.
+
+Name a profile to keep a login between runs:
+
+```sh
+BTR_HEADFUL=1 BTR_HEADFUL_KEEP=1 BTR_HEADFUL_PROFILE=~/.cache/use-browser-profile \
+  bun my-script.ts
+```
+
+The first run opens the sign-in page; sign in by hand, and the next run
+starts already signed in.
+
+To use a Chrome that is already running — one with your own profile, or one
+you started yourself — point at its DevTools port:
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9222 --user-data-dir=/tmp/my-profile
+
+BTR_CDP_URL=http://127.0.0.1:9222 bun my-script.ts
+```
+
+The run opens a new tab in that browser and leaves it there. Set
+`BTR_CDP_CLOSE_TAB=1` to close it instead.
+
+### Real input events
+
+`use-browser/script` can ask the host to send an input event. Over the
+DevTools protocol the event goes to the browser as a real one, so the page
+sees a trusted event — the kind a page cannot forge, and the kind some sites
+insist on.
+
+```ts
+"use browser";
+// @use-browser-target https://www.bing.com
+
+import { press, type } from "use-browser/script";
+
+await type("#sb_form_q", "Claude Code");
+await press("Enter");
+```
+
+`click(selector)`, `type(selector, text)` and `press(key)` are the three
+actions. `press` understands `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`,
+`Space`, the four arrows, `Home`, `End`, `PageUp` and `PageDown`.
+
+They need a browser with protocol access: `BTR_HEADFUL=1` or `BTR_CDP_URL`.
+The headless WebView has none, so it dispatches the event in the page
+instead: the click still happens, but the event is untrusted, and
+`press("Enter")` submits a form only because the host asks the form to submit
+itself.
+
+### What a target changes
+
+| | Loopback page (default) | External target |
+|---|---|---|
+| `document` | the control page | the site's own document |
+| `location.origin` | `http://127.0.0.1:<port>` | the site's origin |
+| `fetch` to the internet | blocked | works, subject to the site's CORS rules |
+| Cookies | none | the site's own |
+| `screenshot()` | works | works |
+| Errors | mapped to your source file | mapped to your source file |
+| `click` / `type` / `press` | not available | available with the Chrome backend |
+
+### Limits
+
+- **Run mode only.** A `"use browser"` *test* file still runs in the control
+  page; the target applies to `bun <file>`.
+- **The page must stay put.** A navigation during the run replaces the
+  document, and the script's context goes with it. The host notices, waits for
+  the new page to settle, writes a screenshot of it, and ends the run with
+  exit code `0` — so a script that submits a form and stops is fine, but a
+  script that wants to keep working after a navigation is not.
+- **The target has to load.** The host waits for the URL to hold still before
+  injecting, so a redirect chain is fine, but a page that never settles times
+  out.
+
 ## `bun:test` API support
 
 Inside a `"use browser"` file, `bun:test` resolves to a shim that runs in the
@@ -293,6 +424,14 @@ All knobs are read from `process.env` on the host side. Set them when invoking
 | `BTR_UPDATE_SNAPSHOTS` | _off_ | Set to `1` to rewrite every snapshot the run compares. Equivalent to passing `--update-snapshots` to `bun test`. |
 | `BTR_SCREENSHOTS_DIR` | `./test-results` | Directory every screenshot of the run goes into — both the ones `screenshot()` asks for and the ones the runner writes on failure. |
 | `BTR_RUN_TIMEOUT_MS` | _off_ | Run mode only. Fail a `bun <file>` run that has not finished after this many milliseconds. Unset means a script that calls `keepAlive()` may run for as long as it wants. |
+| `BTR_TARGET_URL` | _off_ | Run mode only. The URL a `"use browser"` script runs inside. Overrides an `@use-browser-target` line in the file. |
+| `BTR_TARGET_WAIT_MS` | `0` | Run mode only. Extra milliseconds to wait after the target page has loaded, for sites that render late. |
+| `BTR_HEADFUL` | _off_ | Run mode only. Start a Chrome with a window on screen and run the target there, instead of in a headless WebView. |
+| `BTR_HEADFUL_KEEP` | _off_ | Keep the Chrome `BTR_HEADFUL` started, after the run ends. |
+| `BTR_HEADFUL_PROFILE` | _a new directory each run_ | The profile directory for the Chrome `BTR_HEADFUL` starts. Name it to keep a login between runs; the directory is kept, not deleted. |
+| `BTR_CDP_URL` | _off_ | Run mode only. The DevTools endpoint of a Chrome to drive, e.g. `http://127.0.0.1:9222`. The run opens a tab there. |
+| `BTR_CDP_CLOSE_TAB` | _off_ | Close the tab the run opened in the Chrome `BTR_CDP_URL` points at. |
+| `BTR_CHROME_PATH` | _auto_ | The browser binary to start for `BTR_HEADFUL`. By default the usual Chrome, Chromium, Edge and Brave paths are tried. |
 
 ## Programmatic API
 
