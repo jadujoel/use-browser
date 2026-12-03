@@ -25,6 +25,9 @@ import {
 } from "./screenshot";
 import { scriptLifecycle } from "./script-control";
 
+export type { ExternalInputRequest } from "./external-bridge";
+export { click, PRESSABLE_KEYS, press, type } from "./input-api";
+
 /**
  * Captures the page as it looks now. Same function the test API exposes — a
  * script and a test both reach the host through the control channel.

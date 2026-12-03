@@ -1,10 +1,16 @@
 import { ENV } from "./constants";
+import { type BrowserView, bunView } from "./view";
 
 export type ConsoleHandler = (type: string, ...args: unknown[]) => void;
 export type Backend = "webkit" | "chrome";
 
 export interface Lease {
-	readonly view: Bun.WebView;
+	readonly view: BrowserView;
+	/**
+	 * The engine behind the view. Only the Chrome backend exposes the DevTools
+	 * protocol, which is what real input events go through.
+	 */
+	readonly backend: Backend;
 	setConsoleHandler(handler: ConsoleHandler | undefined): void;
 	release(): void;
 }
@@ -20,12 +26,18 @@ const defaultBackend = (): Backend =>
 class PooledView {
 	private currentHandler: ConsoleHandler | undefined = undefined;
 	readonly view: Bun.WebView;
+	/**
+	 * The host-side interface for this view. Built once, so a lease that
+	 * reuses a pooled view hands out the same object.
+	 */
+	readonly browserView: BrowserView;
 
-	private constructor(backend: Backend) {
+	private constructor(readonly backend: Backend) {
 		this.view = new Bun.WebView({
 			backend,
 			console: (type, ...args) => this.currentHandler?.(type, ...args),
 		});
+		this.browserView = bunView(this.view);
 	}
 
 	static create = (backend: Backend): PooledView => new PooledView(backend);
@@ -73,7 +85,8 @@ export class WebViewDriver {
 		if (this.closed) throw new Error("WebViewDriver is closed");
 		const pooled = await this.acquirePooled();
 		return {
-			view: pooled.view,
+			view: pooled.browserView,
+			backend: pooled.backend,
 			setConsoleHandler: pooled.setConsoleHandler,
 			release: () => this.releasePooled(pooled),
 		};

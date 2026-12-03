@@ -18,6 +18,7 @@ import {
 	stackMappingOf,
 } from "./stack-mapping";
 import type { TestResult, TestResultWithMeta } from "./types";
+import type { BrowserView } from "./view";
 
 export interface RunUserFileOptions {
 	readonly userFile: string;
@@ -49,7 +50,7 @@ const isSnapshotRecord = (v: unknown): v is Record<string, string> =>
  * Best-effort: a snapshot that cannot be written must not mask a test result.
  */
 const persistSnapshots = async (
-	lease: { view: Bun.WebView },
+	lease: { view: BrowserView },
 	userFile: string,
 ): Promise<void> => {
 	try {

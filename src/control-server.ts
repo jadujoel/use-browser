@@ -23,6 +23,7 @@ import {
 	ScreenshotNamer,
 	writeScreenshot,
 } from "./screenshot";
+import type { BrowserView } from "./view";
 
 export interface ControlServerStartOptions {
 	/** Absolute path of the `"use browser"` file, used to name screenshots. */
@@ -71,7 +72,7 @@ const parseRequest = (raw: unknown): ScreenshotRequest => {
 };
 
 export class ControlServer {
-	private view: Bun.WebView | undefined = undefined;
+	private view: BrowserView | undefined = undefined;
 	private html: string | undefined = undefined;
 	/** Screenshots are taken one at a time, in the order the page asked. */
 	private queue: Promise<unknown> = Promise.resolve();
@@ -118,7 +119,7 @@ export class ControlServer {
 	};
 
 	/** Points the channel at the leased view. Until then requests fail. */
-	attach = (view: Bun.WebView): void => {
+	attach = (view: BrowserView): void => {
 		this.view = view;
 	};
 
@@ -172,7 +173,7 @@ export class ControlServer {
 	};
 
 	private screenshot = async (
-		view: Bun.WebView,
+		view: BrowserView,
 		request: ScreenshotRequest,
 	): Promise<ScreenshotResponse> => {
 		const path = this.namer.next(request);
